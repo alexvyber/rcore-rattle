@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, at_set_other
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, at_set_other, at_bound
 from native.List use lengths
 from Rattle.kernel.crate.needs use
     sched-pick-returns-clause-none-goal, page_table-link_top-returns-clause-step-goal,
@@ -18,16 +18,20 @@ from Rattle.kernel.crate.needs use
     space-map_fresh-map-requires-goal, space-map_fresh-unmap_fresh-then-not-map-requires-goal,
     space-map_fresh-returns-then-not-map-clause-post-goal, space-map_fresh-loop-vpn-preserved-goal,
     space-munmap-loop-vpn-preserved-goal, space-map_trampoline-returns-clause-space-goal,
-    loader-copy_segment-loop-done-preserved-goal, loader-map_segment-returns-clause-local-goal,
+    loader-map_segment-returns-clause-local-goal,
     loader-map_segment-returns-then-not-copy_segment-clause-local-goal,
     loader-fill-returns-then-not-map_fresh-2-clause-local-goal, loader-fill-returns-in_err-frame-clause-local-goal,
-    loader-fill-returns-then-perm-add-clause-local-goal, loader-fill-returns-clause-local-goal,
+    loader-fill-returns-then-perm-add-clause-local-goal, loader-fill-returns-then-not-map_fresh-clause-local-goal, loader-fill-returns-clause-local-goal,
     loader-load-returns-then-owns-clause-fresh-goal, loader-load-returns-then-owns-clause-loaded-goal,
-    loader-load-returns-clause-fresh-goal, syscall-get_time-returns-clause-step-goal,
+    loader-load-returns-clause-fresh-goal, loader-map_segment-returns-clause-loaded-goal, loader-map_segments-loop-i-preserved-goal, loader-fill-returns-clause-segments-goal, loader-copy_segment-loop-done-preserved-goal, syscall-get_time-returns-clause-step-goal,
     loader-map_segment-returns-clause-high-goal, loader-fill-returns-clause-nouser-goal,
+    space-write_user-user_pa-pa-requires-goal, space-write_user-returns-clause-wrote-goal,
+    syscall-get_time-loop-i-preserved-goal, syscall-get_time-returns-clause-answer-goal, elf-le-loop-i-init-goal, elf-le-loop-i-preserved-goal, syscall-trace-returns-clause-answer-goal, page_table-map-leaf_at-requires-goal, page_table-unmap-leaf_at-requires-goal,
     syscall-trace-returns-clause-step-goal, syscall-dispatch-returns-clause-step-goal,
     kernel-load_task-returns-else-load-clause-isolated-goal, kernel-load_task-returns-clause-isolated-goal,
-    kernel-trap-returns-clause-isolated-goal, kernel-reap-returns-clause-isolated-goal, kernel-trap-returns-clause-others-goal
+    kernel-trap-returns-clause-isolated-goal, kernel-reap-returns-clause-isolated-goal,
+    kernel-load_task-returns-else-load-clause-initial-goal, kernel-load_task-returns-clause-initial-goal,
+    kernel-trap-returns-clause-entry-goal, kernel-trap-returns-clause-others-goal
 from Rattle.kernel.specs.Paging use
     link_top_ok, link_mid_ok, put_leaf_ok, unlink_mid_ok, unlink_top_ok, pointer, slot, store, Good, Shape,
     NoEmptyBut, PutLeaf, entry, index, leaf, t0, t1, valid, map_leaf_ok, map_mid_ok, map_top_ok, map_scarce_ok, unmap_ok, prune_both_ok,
@@ -38,17 +42,18 @@ from Rattle.kernel.specs.Space use
     lent_high_same, unmap_fresh_some, unmap_fresh_none, map_fresh_undo, map_fresh_step, map_fresh_fail_iter, local_same,
     took_lent, lent_tab, lent_kept, range_mono, Lent, InPool, bool_split, local_map_foreign, local_map_fail,
     copy_step, map_then_copy, local_chain4, fresh_of, fresh_destroy, step_refl, step_user,
-    high_trans, high_of, high_kernel_kept, high_kernel_fill, high_kernel_none
+    high_trans, high_of, high_kernel_kept, high_kernel_fill, high_kernel_none, wrote_step, only_step, touch, local_trans, copy_byte_step, fresh_step, zero_outside, kept_copy, kept_of_grows, LowWrites, store_byte_away, checked_one, user_read, lent_user, lent_off, lent_high
 from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
 
 from Rattle.kernel.specs use exited_unless
 from Rattle.kernel.types use kernel-Task
-from Rattle.kernel.specs.Isolation use Isolated, Live, Untouched, iso_fresh, iso_admit, iso_trap_write, iso_step, iso_reap
-from Rattle.kernel.specs.Paging use Same
+from Rattle.kernel.specs.Isolation use Saved, UserMode, Is, saved_fresh, saved_admit, trap_entry, Isolated, Live, Untouched, iso_fresh, iso_admit, iso_trap_write, iso_step, iso_reap
+from Rattle.kernel.specs.Paging use Same, octet, octet_first, octet_next, store_byte
+from native.List use length, get_elem?, length-set, get_or, get_elem?-eq-get_or
+from Rattle.kernel.specs.Elf use le_zero, le_step, segment_same, bytes_kept
 from native.List use set, replicate
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, at_set_other
 from Rattle.kernel.specs.Paging use none_set
-from RattleGenerated.Prelude use None, Some, false, true, inl, inr, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌
+from RattleGenerated.Prelude use None, Some, false, true, inl, inr, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌
 
 pub ruleset default_tactic = (auto, at_set_same, at_set_other, lengths, exited_unless, none_set)
 
@@ -284,13 +289,44 @@ space-print_user-loop-at-preserved gen known =
 pub space-write_user-write_u8-requires {𝓁} : space-write_user-write_u8-requires-goal {𝓁}
 space-write_user-write_u8-requires gen known =
   let inv = known.loop-i.invariant in
-  let lo = local_of_low (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-i.h) known.requires.0 known.args.root known.requires.1
-             (low_of_user (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-i.h) known.args.root known.args.va known.loop-i.i inv.2.0) in
-  let lh : LentHigh (gen.H-Hal.mem known.loop-i.h) known.args.root (gen.H-Hal.lent known.args.h.old) =
-    lent_high_same (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-i.h) known.args.root (gen.H-Hal.lent known.args.h.old) known.requires.2 lo.1 in
+  let le = lent_user (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-i.h) known.requires.0 known.args.root known.args.va
+      known.loop-i.i (gen.H-Hal.lent known.args.h.old) known.requires.1 known.requires.2 inv.2.0 in
   let ua = known.user_pa-pa.ensures.found known.in-Some.field-0 known.in-Some.is in
   rw (known.user_pa-pa.ensures.memory.1, inv.0)
-    (user_not_lent (gen.H-Hal.mem known.loop-i.h) known.args.root _ 2 known.in-Some.field-0 (gen.H-Hal.lent known.args.h.old) lh ua)
+    (user_not_lent (gen.H-Hal.mem known.loop-i.h) known.args.root _ 2 known.in-Some.field-0 (gen.H-Hal.lent known.args.h.old)
+      (lent_high (gen.H-Hal.mem known.loop-i.h) known.requires.0 known.args.root (gen.H-Hal.lent known.args.h.old) le) ua)
+
+pub space-write_user-user_pa-pa-requires {𝓁} : space-write_user-user_pa-pa-requires-goal {𝓁}
+space-write_user-user_pa-pa-requires gen known =
+  let inv = known.loop-i.invariant in
+  let le = lent_user (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-i.h) known.requires.0 known.args.root known.args.va
+      known.loop-i.i (gen.H-Hal.lent known.args.h.old) known.requires.1 known.requires.2 inv.2.0 in
+  (known.requires.1.0.0.0, rw (inv.0) (lent_off (gen.H-Hal.mem known.loop-i.h) known.requires.0 known.args.root (gen.H-Hal.lent known.args.h.old) le))
+
+-- map and unmap read the level-0 table, which is a table of the tree and so not the lent frame.
+pub page_table-map-leaf_at-requires {𝓁} : page_table-map-leaf_at-requires-goal {𝓁}
+page_table-map-leaf_at-requires gen known =
+  let found : t0 (gen.H-Hal.mem known.args.h.old) known.args.root (index 2 known.args.vpn) (index 1 known.args.vpn)
+      ≡ Some known.in-Some-down_of.field-0 =
+    grind ( known.down_of-g.ensures.value, known.down_of-p.ensures.value, known.in-Some.is, known.in-Some-down_of.is
+          , known.index_of-i.ensures.value, known.index_of-j.ensures.value ) in
+  let tab : IsTable (gen.H-Hal.mem known.args.h.old) known.args.root known.in-Some-down_of.field-0 =
+    inr (inr (index 2 known.args.vpn, index 1 known.args.vpn, index_below 2 known.args.vpn, index_below 1 known.args.vpn, found)) in
+  ( grind, grind
+  , λ e. (known.requires known.in-Some-down_of.field-0
+           (grind (e, known.down_of-g.ensures.value, known.down_of-p.ensures.value))).1 tab )
+
+pub page_table-unmap-leaf_at-requires {𝓁} : page_table-unmap-leaf_at-requires-goal {𝓁}
+page_table-unmap-leaf_at-requires gen known =
+  let found : t0 (gen.H-Hal.mem known.args.h.old) known.args.root (index 2 known.args.vpn) (index 1 known.args.vpn)
+      ≡ Some known.in-Some-down_of.field-0 =
+    grind ( known.down_of-g.ensures.value, known.down_of-p.ensures.value, known.in-Some.is, known.in-Some-down_of.is
+          , known.index_of.ensures.value, known.index_of-2.ensures.value ) in
+  let tab : IsTable (gen.H-Hal.mem known.args.h.old) known.args.root known.in-Some-down_of.field-0 =
+    inr (inr (index 2 known.args.vpn, index 1 known.args.vpn, index_below 2 known.args.vpn, index_below 1 known.args.vpn, found)) in
+  ( grind, grind
+  , λ e. (known.requires known.in-Some-down_of.field-0
+           (grind (e, known.down_of-g.ensures.value, known.down_of-p.ensures.value))).1 tab )
 
 pub space-write_user-loop-i-preserved {𝓁} : space-write_user-loop-i-preserved-goal {𝓁}
 space-write_user-loop-i-preserved gen known =
@@ -299,11 +335,28 @@ space-write_user-loop-i-preserved gen known =
   let wv = known.write_u8.ensures.value in
   let ua : UserAt (gen.H-Hal.mem known.loop-i.h) known.args.root (known.args.va + known.loop-i.i) 2 known.in-Some.field-0 =
     grind (known.user_pa-pa.ensures.found known.in-Some.field-0 known.in-Some.is) in
+  let mo = gen.H-Hal.mem known.args.h.old in
+  let mn = gen.H-Hal.mem known.borrow-write_u8.new in
+  let next = write_step mo (gen.H-Hal.mem known.loop-i.h) mn known.requires.0 known.args.root
+      known.args.va known.loop-i.i known.in-Some.field-0 known.element-bytes.value known.requires.1 inv.2 ua (grind (wv.0, um.0)) in
+  let sm = (local_of_low mo (gen.H-Hal.mem known.loop-i.h) known.requires.0 known.args.root known.requires.1
+      (low_of_user mo (gen.H-Hal.mem known.loop-i.h) known.args.root known.args.va known.loop-i.i inv.2.0)).1 in
+  let sn = (local_of_low mo mn known.requires.0 known.args.root known.requires.1
+      (low_of_user mo mn known.args.root known.args.va (known.loop-i.i + 1) next.0)).1 in
   ( grind (wv.1, um.1, inv.0), grind (inv.1, known.loop-i-test.is, known.i.is)
+  , rw (known.i.is) next
   , rw (known.i.is)
-      (write_step (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-i.h) (gen.H-Hal.mem known.borrow-write_u8.new) known.requires.0 known.args.root
-        known.args.va known.loop-i.i known.in-Some.field-0 known.element-bytes.value known.requires.1 inv.2 ua
-        (grind (wv.0, um.0))) )
+      (wrote_step mo (gen.H-Hal.mem known.loop-i.h) mn known.requires.0 known.args.root known.args.va known.loop-i.i
+        known.in-Some.field-0 known.element-bytes.value known.args.bytes.now known.requires.1 sm sn ua
+        known.element-bytes.is known.ranges-bytes.value (grind (wv.0, um.0)) inv.3)
+  , rw (known.i.is)
+      (only_step mo (gen.H-Hal.mem known.loop-i.h) mn known.args.root known.args.va known.loop-i.i known.in-Some.field-0
+        known.element-bytes.value sm ua known.ranges-bytes.value (grind (wv.0, um.0)) inv.4) )
+
+pub space-write_user-returns-clause-wrote {𝓁} : space-write_user-returns-clause-wrote-goal {𝓁}
+space-write_user-returns-clause-wrote gen known _ j x e =
+  let inv = known.loop-i.invariant in
+  rw (known.end-h) (inv.3 j x (omega (at_bound known.args.bytes.now j e, inv.1, known.loop-i-test.is)) e)
 
 -- unmap_fresh and map_fresh: each step is a lemma of specs/Space.antt.
 
@@ -327,7 +380,7 @@ space-unmap_fresh-loop-vpn-preserved gen known =
       , unmap_fresh_none (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-unmap-2.new)
           known.args.frames.old known.loop-vpn.frames known.borrow-unmap.new known.args.root (gen.H-Hal.lent known.args.h.old)
           known.args.start known.args.end known.loop-vpn.vpn known.unmap.result inv.1 known.loop-vpn-test.is
-          known.requires.2 um ue.pool.0 ue.pool.1 ) ]
+          known.requires.2 um ue.pool.0 ue.pool.1 (grind (way.in-None.is)) ) ]
 
 pub space-map_fresh-returns-else-alloc-clause-post {𝓁} : space-map_fresh-returns-else-alloc-clause-post-goal {𝓁}
 space-map_fresh-returns-else-alloc-clause-post gen known =
@@ -359,13 +412,17 @@ space-map_fresh-loop-vpn-preserved gen known =
   let tl = took_lent (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) known.loop-vpn.frames known.borrow-alloc-2.new
              known.args.root (gen.H-Hal.lent known.args.h.old) known.in-Some.field-0 inv.1.0.5 inv.1.1 took ae.range.0 ae.range.1 in
   let me = known.map.ensures in
-  rw (known.vpn.is)
-  ( grind (me.lent, ae.lent, inv.0)
-  , map_fresh_step (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) (gen.H-Hal.mem known.borrow-map-2.new)
+  let mp = rw (known.if-not-map.is) at (me.mapped tl.0.0) in
+  let m1 = gen.H-Hal.mem known.loop-vpn.h in
+  let step = map_fresh_step (gen.H-Hal.mem known.args.h.old) m1 (gen.H-Hal.mem known.borrow-alloc.new) (gen.H-Hal.mem known.borrow-map-2.new)
       known.args.frames.old known.loop-vpn.frames known.borrow-alloc-2.new known.borrow-map.new known.args.root
       (gen.H-Hal.lent known.args.h.old) known.args.start known.args.end known.args.flags known.loop-vpn.vpn known.in-Some.field-0
-      inv.1 known.loop-vpn-test.is known.requires.2 took ae.range.0 ae.range.1
-      (rw (known.if-not-map.is) at (me.mapped tl.0.0)) me.pool.0 me.pool.1 )
+      inv.1 known.loop-vpn-test.is known.requires.2 took ae.range.0 ae.range.1 mp me.pool.0 me.pool.1 in
+  let fs = fresh_step (gen.H-Hal.mem known.args.h.old) m1 (gen.H-Hal.mem known.borrow-alloc.new) (gen.H-Hal.mem known.borrow-map-2.new)
+      known.args.frames.old known.loop-vpn.frames known.borrow-alloc-2.new known.borrow-map.new known.args.root known.args.start
+      known.loop-vpn.vpn known.in-Some.field-0 known.args.flags inv.1.0.5 inv.1.0.3 inv.1.0.4 inv.2 inv.3
+      (λ v sv lt n. grind (n, (inv.1.5 v sv lt).1.1)) took mp ae.range.0 ae.range.1 me.pool.0 me.pool.1 step.0.5 in
+  rw (known.vpn.is) (grind (me.lent, ae.lent, inv.0), step, fs.0, fs.1)
 
 pub space-map_fresh-unmap_fresh-then-not-map-requires {𝓁} : space-map_fresh-unmap_fresh-then-not-map-requires-goal {𝓁}
 space-map_fresh-unmap_fresh-then-not-map-requires gen known =
@@ -382,7 +439,9 @@ space-map_fresh-unmap_fresh-then-not-map-requires gen known =
   rw (me.lent, ae.lent, inv.0)
   ( fi.0.5
   , lent_kept (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-map-2.new) known.loop-vpn.frames known.borrow-free.new known.args.root
-      (gen.H-Hal.lent known.args.h.old) inv.1.0.5 inv.1.1 fi.0 (λ b _. fi.1 b)
+      (gen.H-Hal.lent known.args.h.old) inv.1.0.5 inv.1.1
+      (touch (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-map-2.new) known.loop-vpn.frames known.borrow-free.new known.args.root fi.0)
+      (λ b _. fi.1 b)
   , range_mono (gen.H-Hal.lent known.args.h.old) known.loop-vpn.vpn known.args.end known.requires.2 inv.1.3
   , inv.1.2 )
 
@@ -433,19 +492,38 @@ space-map_trampoline-returns-clause-space gen known sp =
         known.args.root known.floor.result known.floor-frame.result _ sp (rw (failed) at mp) me.pool.0 me.pool.1).0 ]
 
 -- The loader: copying a segment writes only frames of user pages.
+-- The loader: copying a segment writes its file bytes, one at a time, to user pages.
 pub loader-copy_segment-loop-done-preserved {𝓁} : loader-copy_segment-loop-done-preserved-goal {𝓁}
 loader-copy_segment-loop-done-preserved gen known =
   let inv = known.loop-done.invariant in
   let tr = known.translate-ppn.ensures in
-  let cp = known.copy_to.ensures.value in
-  let here : translate (gen.H-Hal.mem known.loop-done.h) known.args.root known.floor.result
-      ≡ Some (known.in-Some.field-0.0, known.in-Some.field-0.1) =
-    grind (tr.mapping known.requires.1.0.0.0, known.in-Some.is) in
-  ( copy_step (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-done.h) (gen.H-Hal.mem known.borrow-copy_to.new) known.requires.0 known.args.root
-      known.floor.result known.in-Some.field-0.0 known.in-Some.field-0.1 known.requires.1 inv.0 here
-      (grind (known.floor.ensures.value, known.if-va-ge274877906944.is))
-      (λ a apart. grind (cp.0 a (λ e. apart (grind (e, known.in_page.is))), tr.memory))
-  , grind (cp.1, tr.lent, inv.1) )
+  let wv = known.write_u8.ensures.value in
+  let r = known.args.root in
+  let mo = gen.H-Hal.mem known.args.h.old in
+  let m = gen.H-Hal.mem known.loop-done.h in
+  let mn = gen.H-Hal.mem known.borrow-write_u8.new in
+  let lo = known.args.segment.now.vaddr in
+  let off = known.args.segment.now.offset in
+  let d = known.args.data.now in
+  let i = known.loop-done.done in
+  let f = known.in-Some.field-0.0 in
+  let p = known.in-Some.field-0.1 in
+  let here : translate m r ((lo + i) / 4096) ≡ Some (f, p) =
+    grind (tr.mapping known.requires.1.0.0.0, known.in-Some.is, known.floor.ensures.value, known.va.is) in
+  let low : (lo + i) / 4096 < 2 ^ 26 = omega (known.if-va-ge274877906944.is, known.va.is) in
+  let eq : mn ≡ store_byte m (f * 4096 + (lo + i) % 4096) known.element-data.value = grind (wv.0, tr.memory, known.va.is) in
+  let low2 : LowWrites mo mn r =
+    copy_step mo m mn known.requires.0 r ((lo + i) / 4096) f p known.requires.1 inv.0 here (omega (low))
+      (λ a apart. grind (eq, store_byte_away m (f * 4096 + (lo + i) % 4096) known.element-data.value a (λ e. apart (omega (e))))) in
+  let sm = (local_of_low mo m known.requires.0 r known.requires.1 inv.0).1 in
+  let sn = (local_of_low mo mn known.requires.0 r known.requires.1 low2).1 in
+  let bound : off + i < length d = grind (known.check_bound.ensures.value, known.wide_words.address_space, known.add-2.passed) in
+  let gx : get_or d (off + i) 0 ≡ known.element-data.value =
+    grind (known.element-data.is, get_elem?-eq-get_or d 0 {n = off + i} bound, known.wide_words.address_space) in
+  let step = copy_byte_step mo m mn known.requires.0 r lo i f p known.element-data.value off d known.requires.1 sm sn here low gx
+      known.ranges-data.value eq inv.3 inv.4 in
+  ( low2, grind (wv.1, tr.lent, inv.1), omega (known.done.is, known.loop-done-test.is)
+  , rw (known.done.is) step.0, rw (known.done.is) step.1 )
 
 -- The loader maps no page at or above 2^26 for user mode.
 pub loader-map_segment-returns-clause-high {𝓁} : loader-map_segment-returns-clause-high-goal {𝓁}
@@ -475,6 +553,91 @@ loader-fill-returns-clause-nouser gen known hk top tf _ =
   rw (known.translate-frame.ensures.memory)
     (high_kernel_fill m3 m4 r 4503599627370494 known.floor-3.result (1 + 2) known.map_fresh-2.result hk3 p2.2 p2.3 p2.4 omega)
 
+-- map_segment: the file bytes are copied, the rest of the fresh pages is zero, and the pages
+-- mapped before keep their bytes.
+pub loader-map_segment-returns-clause-loaded {𝓁} : loader-map_segment-returns-clause-loaded-goal {𝓁}
+loader-map_segment-returns-clause-loaded gen known e _ =
+  let post = known.map_fresh.ensures.post in
+  let ok = known.if-not-map_fresh.is in
+  let fr = known.map_fresh.ensures.fresh ok in
+  let fills = post.3 ok in
+  let cs = known.copy_segment.ensures in
+  let sg = known.args.segment.now in
+  let m0 = gen.H-Hal.mem known.args.h.old in
+  let m1 = gen.H-Hal.mem known.borrow-map_fresh.new in
+  let m2 = gen.H-Hal.mem known.args.h.new in
+  let st = known.floor-start.result in
+  let en = known.ceil-end.result in
+  let fl = known.segment_perm.result in
+  let est : st ≡ sg.vaddr / 4096 = known.floor-start.ensures.value in
+  let een : en ≡ (sg.vaddr + sg.memsz + 4095) / 4096 = known.ceil-end.ensures.value in
+  let small : en ≤ 2 ^ 26 = grind (known.if-end-floor.is, known.floor.ensures.value) in
+  let below : sg.vaddr + sg.memsz ≤ 2 ^ 38 = omega (een, small) in
+  let fit : sg.filesz ≤ sg.memsz = known.requires.2 in
+  ( ( below, fit
+    , cs.copied known.if-not-copy_segment.is
+    , λ x lo hi out.
+        zero_outside m0 m1 m2 known.args.frames.new known.args.root st en fl sg.vaddr (sg.vaddr + sg.filesz) x
+          fills fr.1 post.0.5 cs.writes cs.bytes (omega (est, lo)) (omega (een, hi)) small out )
+  , kept_copy m0 m1 m2 known.args.frames.old known.args.frames.new known.args.root st en fl sg.vaddr (sg.vaddr + sg.filesz)
+      post.0.3 post.0.4 fr.0 fills post.0.5 cs.writes cs.bytes
+      (λ x lo hi. (omega (est, lo), omega (een, hi, fit))) )
+
+-- map_segments: each loadable segment so far is in memory, and later segments keep it there.
+pub loader-map_segments-loop-i-preserved {𝓁} : loader-map_segments-loop-i-preserved-goal {𝓁}
+loader-map_segments-loop-i-preserved gen known =
+  let inv = known.loop-i.invariant in
+  let r = known.args.root in
+  let d = known.args.data.now in
+  let i = known.loop-i.i in
+  let m0 = gen.H-Hal.mem known.args.h.old in
+  let m1 = gen.H-Hal.mem known.loop-i.h in
+  let se = known.segment.ensures in
+  elim known.after-match-segment.branch [
+  | inl way ↦
+      let me = way.map_segment-end.ensures in
+      let some : way.map_segment-end.result ≡ Some way.in_ok-end.field-0 = grind (way.in_ok-end.is) in
+      let m2 = gen.H-Hal.mem way.borrow-map_segment.new in
+      let s0 = way.in-Some.field-0 in
+      let sa0 = se.value s0 (grind (way.in-Some.is)) in
+      let ld = me.loaded way.in_ok-end.field-0 some in
+      rw (way.h-is, way.frames-is, way.end_vpn-is, known.i.is)
+      ( local_trans m0 m1 m2 known.args.frames.old known.loop-i.frames way.borrow-map_segment-in-Some.new r inv.0 me.local
+      , me.lent
+      , elim way.if-end-end_vpn.branch [
+          | inl w ↦ rw (w.end_vpn-is) (me.bound way.in_ok-end.field-0 some)
+          | inr w ↦ rw (w.end_vpn-is) inv.2 ]
+      , high_trans m0 m1 m2 r inv.3 (me.high way.in_ok-end.field-0 some)
+      , inv.4
+      , λ k s lt sa. elim (same_or_not k i) [
+          | inl ki ↦ segment_same m2 r d i s0 s sa0 (rw (ki) at sa) ld.0
+          | inr ne ↦
+              bytes_kept m1 m2 known.loop-i.frames r d s.vaddr s.offset s.filesz s.memsz inv.0.5 ld.1
+                (inv.5 k s (omega (lt, ne, known.i.is)) sa) ] )
+  | inr way ↦
+      rw (way.h-is, way.frames-is, way.end_vpn-is, known.i.is)
+      ( inv.0, inv.1, inv.2, inv.3, inv.4
+      , λ k s lt sa. elim (same_or_not k i) [
+          | inl ki ↦ absurd (se.none (grind (way.in-None.is)) s (rw (ki) at sa))
+          | inr ne ↦ inv.5 k s (omega (lt, ne, known.i.is)) sa ] ) ]
+
+pub loader-fill-returns-clause-segments {𝓁} : loader-fill-returns-clause-segments-goal {𝓁}
+loader-fill-returns-clause-segments gen known top tf _ k s lt sa =
+  let r = known.args.root in
+  let d = known.args.data.now in
+  let m2 = gen.H-Hal.mem known.borrow-map_segments.new in
+  let m3 = gen.H-Hal.mem known.borrow-map_fresh.new in
+  let m4 = gen.H-Hal.mem known.borrow-map_fresh-3.new in
+  let ld = known.map_segments-end_vpn.ensures.loaded known.in_ok-end_vpn.field-0 (grind (known.in_ok-end_vpn.is)) k s lt sa in
+  let p1 = known.map_fresh.ensures.post in
+  let p2 = known.map_fresh-2.ensures.post in
+  let k1 = kept_of_grows m2 m3 known.borrow-map_segments-2.new r (known.map_fresh.ensures.fresh known.if-not-map_fresh.is).0 in
+  let k2 = kept_of_grows m3 m4 known.borrow-map_fresh-2.new r (known.map_fresh-2.ensures.fresh known.if-not-map_fresh-2.is).0 in
+  let b3 = bytes_kept m2 m3 known.borrow-map_segments-2.new r d s.vaddr s.offset s.filesz s.memsz
+      known.map_segments-end_vpn.ensures.local.5 k1 ld in
+  rw (known.translate-frame.ensures.memory)
+    (bytes_kept m3 m4 known.borrow-map_fresh-2.new r d s.vaddr s.offset s.filesz s.memsz p1.0.5 k2 b3)
+
 pub loader-map_segment-returns-clause-local {𝓁} : loader-map_segment-returns-clause-local-goal {𝓁}
 loader-map_segment-returns-clause-local gen known =
   map_then_copy _ _ _ known.args.frames.old known.args.frames.new _ _ _ _ _ _ known.map_fresh.ensures.post known.copy_segment.ensures.writes
@@ -489,6 +652,14 @@ loader-fill-returns-then-not-map_fresh-2-clause-local gen known =
   rw (known.end-h) (local_chain4 known.args.frames.old known.borrow-map_trampoline.new known.borrow-map_segments-2.new
       known.borrow-map_fresh-2.new known.args.frames.new (known.map_trampoline.ensures.space known.requires.0) known.map_segments-end_vpn.ensures.local
       known.map_fresh.ensures.post.0 known.map_fresh-2.ensures.post.0)
+
+pub loader-fill-returns-then-not-map_fresh-clause-local {𝓁} : loader-fill-returns-then-not-map_fresh-clause-local-goal {𝓁}
+loader-fill-returns-then-not-map_fresh-clause-local gen known =
+  rw (known.end-h, known.end-frames)
+    (local_trans _ _ _ known.args.frames.old known.borrow-map_segments-2.new known.borrow-map_fresh-2.new known.args.root
+      (local_trans _ _ _ known.args.frames.old known.borrow-map_trampoline.new known.borrow-map_segments-2.new known.args.root
+        (known.map_trampoline.ensures.space known.requires.0) known.map_segments-end_vpn.ensures.local)
+      known.map_fresh.ensures.post.0)
 
 pub loader-fill-returns-in_err-frame-clause-local {𝓁} : loader-fill-returns-in_err-frame-clause-local-goal {𝓁}
 loader-fill-returns-in_err-frame-clause-local gen known =
@@ -528,12 +699,16 @@ loader-load-returns-then-owns-clause-loaded gen known =
   λ img e.
     let er : img.root ≡ known.in_ok-root.field-0 = grind (e) in
     let et : img.trap_frame ≡ known.in-Some.field-0.1 = grind (e) in
-    rw (er, et, known.end-h, known.end-frames)
+    let ee : img.entry ≡ known.in_ok-entry.field-0 = grind (e) in
+    let hd = known.entry-entry.ensures.value known.in_ok-entry.field-0 known.in_ok-entry.is in
+    rw (er, et, ee, known.end-h, known.end-frames)
     ( known.fill.ensures.local.5, fr.1
     , known.fill.ensures.trap known.in-Some.field-0.0 known.in-Some.field-0.1 (grind (known.in-Some.is))
     , grind (known.owns.ensures.value, known.if-owns.is)
     , known.fill.ensures.nouser (high_kernel_none (gen.H-Hal.mem known.borrow-new_root-2.new) known.in_ok-root.field-0 got.1)
-        known.in-Some.field-0.0 known.in-Some.field-0.1 (grind (known.in-Some.is)) )
+        known.in-Some.field-0.0 known.in-Some.field-0.1 (grind (known.in-Some.is))
+    , hd.0, hd.1
+    , known.fill.ensures.segments known.in-Some.field-0.0 known.in-Some.field-0.1 (grind (known.in-Some.is)) )
 
 pub loader-load-returns-clause-fresh {𝓁} : loader-load-returns-clause-fresh-goal {𝓁}
 loader-load-returns-clause-fresh gen known =
@@ -550,7 +725,7 @@ loader-load-returns-clause-fresh gen known =
 -- System calls: each one is a step of the calling task's space.
 pub syscall-get_time-returns-clause-step {𝓁} : syscall-get_time-returns-clause-step-goal {𝓁}
 syscall-get_time-returns-clause-step gen known fr sp le =
-  step_user _ _ fr _ _ _ _ sp le (rw (known.time.ensures.value.0) at known.write_user.ensures.writes)
+  step_user _ _ fr _ _ _ _ sp le (rw (known.time.ensures.value.1) at known.write_user.ensures.writes)
 
 pub syscall-trace-returns-clause-step {𝓁} : syscall-trace-returns-clause-step-goal {𝓁}
 syscall-trace-returns-clause-step gen known fr sp le =
@@ -619,6 +794,109 @@ kernel-load_task-returns-clause-isolated gen known =
       (at_set_same tasks i t (grind (known.ranges.k-tasks-length, known.requires.0)))
       (λ a ne. tc.0 a (λ e. ne (grind (e)))) in
   rw (known.end-k, known.admit.ensures.value.2) (wr, grind (tc.1, le.lent))
+
+-- load_task: the load leaves every live task's frame alone, and the new task's page holds what
+-- load_task wrote.
+pub kernel-load_task-returns-else-load-clause-initial {𝓁} : kernel-load_task-returns-else-load-clause-initial-goal {𝓁}
+kernel-load_task-returns-else-load-clause-initial gen known =
+  let k = known.args.k.old in
+  rw (known.end-k, known.send.ensures.value.0)
+    ( saved_fresh (Is k.machine.user_sstatus) (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-load-2.new)
+        k.frames known.borrow-load.new k.kernel_root k.machine.ekernel k.machine.kernel_stack_top k.machine.trap_handler
+        k.sched.live k.tasks known.requires.2 known.requires.5 known.load-image.ensures.fresh
+    , refl, refl )
+
+pub kernel-load_task-returns-clause-initial {𝓁} : kernel-load_task-returns-clause-initial-goal {𝓁}
+kernel-load_task-returns-clause-initial gen known =
+  let k = known.args.k.old in
+  let le = known.load-image.ensures in
+  let img = known.in-Some.field-0 in
+  let ld = le.loaded img (grind (known.in-Some.is)) in
+  let i = known.args.i in
+  let t : kernel-Task = record { root = img.root; trap_frame = img.trap_frame; heap_bottom = img.stack_top; brk = img.stack_top; calls = replicate 500 0 } in
+  let ok = Is k.machine.user_sstatus in
+  let m1 = gen.H-Hal.mem known.borrow-load-2.new in
+  let m2 = gen.H-Hal.mem known.args.h.new in
+  let s1 = saved_fresh ok (gen.H-Hal.mem known.args.h.old) m1 k.frames known.borrow-load.new k.kernel_root k.machine.ekernel
+      k.machine.kernel_stack_top k.machine.trap_handler k.sched.live k.tasks known.requires.2 known.requires.5 le.fresh in
+  let tc = known.trap_context-ctx.ensures.value in
+  let ec = known.end-ctx in
+  let cur : Saved ok m2 k.kernel_root k.machine.kernel_stack_top k.machine.trap_handler t.trap_frame =
+    ( grind (tc.2, ec), grind (tc.3, ec, known.token-kernel_satp.ensures.value), grind (tc.4, ec), grind (tc.5, ec) ) in
+  rw (known.end-k, known.admit.ensures.value.2)
+    ( saved_admit ok (gen.H-Hal.mem known.args.h.old) m1 m2 k.frames k.kernel_root k.machine.ekernel k.machine.kernel_stack_top
+        k.machine.trap_handler i k.sched.live k.tasks t known.requires.2 s1
+        (ld.1 img.trap_frame (inr (4503599627370494, 3, ld.2, ld.3)))
+        (λ a ne. tc.0 a (λ e. ne (grind (e))))
+        cur
+    , refl, refl )
+
+-- trap: whatever the current task's page then holds, if it saves the kernel's fields, the memory
+-- is isolated and every live task's page is saved.
+pub kernel-trap-returns-clause-entry {𝓁} : kernel-trap-returns-clause-entry-goal {𝓁}
+kernel-trap-returns-clause-entry gen known t tc m agree cur =
+  let at = known.requires.0 in
+  let iso = known.requires.1 in
+  let k = known.args.k.old in
+  let c = k.sched.current in
+  let kr = k.kernel_root in
+  let ek = k.machine.ekernel in
+  let ks = k.machine.kernel_stack_top in
+  let kh = k.machine.trap_handler in
+  let live = k.sched.live in
+  let tasks = k.tasks in
+  let mo = gen.H-Hal.mem known.args.h.old in
+  let lc : Live live c = at.3 c at.0 (λ e. grind (e, at.1)) in
+  let fin : gen.H-Hal.mem known.args.h.new ≡ gen.H-Hal.mem known.match-cause.h =
+    elim known.after-match-next.branch [
+    | inl way ↦ way.send-in-Shutdown.ensures.value.0
+    | inr way ↦ rw (way.end-h) refl ] in
+  let agree' : (a : ℕ) → a / 4096 ≢ t.trap_frame → m a ≡ gen.H-Hal.mem known.match-cause.h a =
+    λ a ne. grind (agree a ne, fin) in
+  let cur' : Saved UserMode m kr ks kh t.trap_frame = rw (known.end-k) at cur in
+  let same : (mn : ℕ → ℕ) → mn ≡ mo → (i : ℕ) (u : kernel-Task) → i ≢ c → Live live i → get_elem? tasks i ≡ Some u →
+      (a : ℕ) → Owned mo k.frames u.root (a / 4096) → mn a ≡ mo a =
+    λ mn e i u ne li ui a own. grind (e) in
+  rw (known.end-k, known.switch-next.ensures.value.1.1)
+  (elim known.match-cause.branch [
+    | inl way ↦
+        let de = way.dispatch-outcome.ensures in
+        let nt = way.borrow-dispatch-in-UserEcall.new in
+        let tt : way.element-k-tasks.value ≡ t = grind (way.element-k-tasks.is, tc) in
+        let st = iso_step mo (gen.H-Hal.mem way.borrow-dispatch-in-UserEcall-3.new)
+            k.frames way.borrow-dispatch.new kr ek c live tasks (set tasks c nt) way.element-k-tasks.value nt
+            (gen.H-Hal.lent known.args.h.old) iso lc way.element-k-tasks.is de.step
+            (at_set_same tasks c nt (grind (known.ranges.k-tasks-length, at.0))) de.task.0 de.task.1
+            (λ i ne. at_set_other tasks c i nt ne) in
+        rw (way.k-tasks-is, way.k-frames-is)
+          (trap_entry UserMode mo (gen.H-Hal.mem way.borrow-dispatch-in-UserEcall-3.new) m k.frames way.borrow-dispatch.new
+            kr ek ks kh c live tasks (set tasks c nt) t nt iso st.0 known.requires.3 lc tc
+            (at_set_same tasks c nt (grind (known.ranges.k-tasks-length, at.0))) (grind (de.task.1, tt))
+            (λ i ne. at_set_other tasks c i nt ne) (λ i u ne li ui. (st.2 i u ne li ui).1)
+            (λ a ne. grind (agree' a ne, way.h-is)) cur')
+    | inr r1 ↦ elim r1 [
+    | inl way ↦
+        let e : gen.H-Hal.mem known.match-cause.h ≡ mo = grind (way.h-is, way.arm_timer.ensures.value.0) in
+        rw (way.k-tasks-is, way.k-frames-is)
+          (trap_entry UserMode mo mo m k.frames k.frames kr ek ks kh c live tasks tasks t t iso iso known.requires.3 lc tc tc refl
+            (λ i ne. refl) (same mo refl) (λ a ne. grind (agree' a ne, e)) cur')
+    | inr r2 ↦ elim r2 [
+    | inl way ↦
+        let e : gen.H-Hal.mem known.match-cause.h ≡ mo = grind (way.h-is, way.send.ensures.value.0) in
+        rw (way.k-tasks-is, way.k-frames-is)
+          (trap_entry UserMode mo mo m k.frames k.frames kr ek ks kh c live tasks tasks t t iso iso known.requires.3 lc tc tc refl
+            (λ i ne. refl) (same mo refl) (λ a ne. grind (agree' a ne, e)) cur')
+    | inr r3 ↦ elim r3 [
+    | inl way ↦
+        let e : gen.H-Hal.mem known.match-cause.h ≡ mo = grind (way.h-is, way.send-in-IllegalInstruction.ensures.value.0) in
+        rw (way.k-tasks-is, way.k-frames-is)
+          (trap_entry UserMode mo mo m k.frames k.frames kr ek ks kh c live tasks tasks t t iso iso known.requires.3 lc tc tc refl
+            (λ i ne. refl) (same mo refl) (λ a ne. grind (agree' a ne, e)) cur')
+    | inr way ↦
+        let e : gen.H-Hal.mem known.match-cause.h ≡ mo = grind (way.h-is, way.send-in-Other.ensures.value.0) in
+        rw (way.k-tasks-is, way.k-frames-is)
+          (trap_entry UserMode mo mo m k.frames k.frames kr ek ks kh c live tasks tasks t t iso iso known.requires.3 lc tc tc refl
+            (λ i ne. refl) (same mo refl) (λ a ne. grind (agree' a ne, e)) cur') ] ] ] ])
 
 pub kernel-trap-returns-clause-isolated {𝓁} : kernel-trap-returns-clause-isolated-goal {𝓁}
 kernel-trap-returns-clause-isolated gen known =
@@ -717,3 +995,108 @@ kernel-reap-returns-clause-isolated gen _ known =
       let r3 = re.0.3 in
       let lives : known.borrow-reap.new.live ≡ known.args.k.old.sched.live = rw (rn) at r3 in
       rw (known.end-k, lives, way.k-tasks-is, way.k-frames-is, way.end-h) (iso, refl, refl, λ b. refl) ]
+
+-- get_time: the loop puts the lowest byte of what is left in place, then shifts it out.
+pub syscall-get_time-loop-i-preserved {𝓁} : syscall-get_time-loop-i-preserved-goal {𝓁}
+syscall-get_time-loop-i-preserved gen known =
+  let inv = known.loop-i.invariant in
+  let i = known.loop-i.i in
+  let b = known.loop-i.bytes in
+  let x = known.loop-i.sec % 2 ^ 8 in
+  let y = known.loop-i.usec % 2 ^ 8 in
+  let len : length (set b i x) ≡ 16 = grind (length-set b i x, known.ranges-loop-i.bytes-length) in
+  let at_i : get_elem? (set (set b i x) (8 + i) y) i ≡ Some x =
+    grind (at_set_other (set b i x) (8 + i) i y (λ e. absurd (omega (e))),
+           at_set_same b i x (grind (known.ranges-loop-i.bytes-length, known.loop-i-test.is))) in
+  let at_8i : get_elem? (set (set b i x) (8 + i) y) (8 + i) ≡ Some y =
+    at_set_same (set b i x) (8 + i) y (grind (len, known.loop-i-test.is)) in
+  ( grind (known.i.is, known.loop-i-test.is)
+  , λ j lt. elim (same_or_not j i) [
+      | inl ji ↦
+          ( grind (ji, at_i, octet_first known.loop-i.sec, inv.2 0)
+          , grind (ji, at_8i, octet_first known.loop-i.usec, inv.3 0) )
+      | inr ne ↦
+          let old = inv.1 j (omega (lt, ne, known.i.is)) in
+          ( grind (old.0, at_set_other (set b i x) (8 + i) j y (λ e. absurd (omega (e, lt, known.i.is, known.loop-i-test.is))),
+                   at_set_other b i j x ne)
+          , grind (old.1, at_set_other (set b i x) (8 + i) (8 + j) y (λ e. ne (omega (e))),
+                   at_set_other b i (8 + j) x (λ e. absurd (omega (e, known.loop-i-test.is)))) ) ]
+  , λ k. grind (known.sec-2.is, octet_next known.loop-i.sec k, inv.2 (k + 1), known.i.is)
+  , λ k. grind (known.usec-2.is, octet_next known.loop-i.usec k, inv.3 (k + 1), known.i.is) )
+
+-- get_time: the bytes written are the TimeVal of the clock read.
+pub syscall-get_time-returns-clause-answer {𝓁} : syscall-get_time-returns-clause-answer-goal {𝓁}
+syscall-get_time-returns-clause-answer gen known =
+  let inv = known.loop-i.invariant in
+  let tv = known.time.ensures.value in
+  let us : known.us.result ≡ gen.H-Hal.clock known.args.h.old / 10 = grind (known.us.is, tv.0) in
+  elim known.status.ensures.value [
+  | inl ok ↦
+      let wrote = known.write_user.ensures.wrote ok.0 in
+      inl ( ok.1
+          , ( λ k lt. rw (← us, ← known.sec.is)
+              (wrote k (octet known.sec.result k) (inv.1 k (omega (lt, inv.0, known.loop-i-test.is))).0)
+          , λ k lt.
+              let e : known.args.ts + (8 + k) ≡ known.args.ts + 8 + k = omega in
+              rw (← us, ← known.usec.is, ← e)
+                (wrote (8 + k) (octet known.usec.result k) (inv.1 k (omega (lt, inv.0, known.loop-i-test.is))).1) ) )
+  | inr failed ↦ inr failed.1 ]
+
+-- trace: each request's value, read or written through the page's translation.
+pub syscall-trace-returns-clause-answer {𝓁} : syscall-trace-returns-clause-answer-goal {𝓁}
+syscall-trace-returns-clause-answer gen known =
+  let mo = gen.H-Hal.mem known.args.h.old in
+  let r = known.args.task.now.root in
+  elim known.match-request.branch [
+  | inl way ↦
+      ( λ _. elim way.match-user_pa.branch [
+          | inl w ↦
+              let at = way.user_pa.ensures.found w.in-Some.field-0 w.in-Some.is in
+              inl ( checked_one mo r known.args.id 1 w.in-Some.field-0 at
+                  , rw (way.value-is, w.value-is, w.read_u8.ensures.value.0, way.user_pa.ensures.memory.0)
+                      (user_read mo r known.args.id 1 w.in-Some.field-0 at) )
+          | inr w ↦ inr (grind (way.value-is, w.value-is)) ]
+      , λ e. absurd (grind (e, way.in_0.is)), λ e. absurd (grind (e, way.in_0.is)), λ e. absurd (omega (e, way.in_0.is)) )
+  | inr rest ↦ elim rest [
+  | inl way ↦
+      ( λ e. absurd (grind (e, way.in_1.is))
+      , λ _. elim way.status.ensures.value [
+          | inl ok ↦
+              let byte0 = way.write_user.ensures.wrote ok.0 0 (known.args.data % 2 ^ 8) refl in
+              inl ( grind (way.value-is, ok.1)
+                  , way.write_user.ensures.checked ok.0
+                  , (byte0.0, byte0.1, grind (byte0.2), grind (byte0.3)) )
+          | inr failed ↦ inr (grind (way.value-is, failed.1)) ]
+      , λ e. absurd (grind (e, way.in_1.is)), λ e. absurd (omega (e, way.in_1.is)) )
+  | inr rest2 ↦ elim rest2 [
+  | inl way ↦
+      ( λ e. absurd (grind (e, way.in_2.is)), λ e. absurd (grind (e, way.in_2.is))
+      , λ _. elim way.if-id-truncating_cast.branch [
+          | inl w ↦
+              inl (w.if-id-truncating_cast.is,
+                   grind (way.value-is, w.value-is, w.element-task-calls.is, known.wide_words.address_space))
+          | inr w ↦ inr (w.if-id-truncating_cast.is, grind (way.value-is, w.value-is)) ]
+      , λ e. absurd (omega (e, way.in_2.is)) )
+  | inr way ↦
+      ( λ e. absurd (grind (e, way.in_default.is)), λ e. absurd (grind (e, way.in_default.is))
+      , λ e. absurd (grind (e, way.in_default.is)), λ _. grind (way.value-is) ) ] ] ]
+
+-- elf: le reads the bytes from the last one down.
+pub elf-le-loop-i-init {𝓁} : elf-le-loop-i-init-goal {𝓁}
+elf-le-loop-i-init known =
+  let e : known.in_ok-end.field-0 ≡ known.args.at + known.args.size = grind (known.checked_add-end.ensures.value, known.in_ok-end.is) in
+  ( omega, omega (e), grind (known.len.ensures.value, known.if-end-truncating_cast.is), sym (le_zero known.args.data.now _) )
+
+pub elf-le-loop-i-preserved {𝓁} : elf-le-loop-i-preserved-goal {𝓁}
+elf-le-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let d = known.args.data.now in
+  let end = known.in_ok-end.field-0 in
+  let i = known.loop-i.i in
+  let below : end - 1 - i < length d = omega (inv.2, known.sub-2.passed, known.sub.passed) in
+  let byte : get_or d (end - 1 - i) 0 ≡ known.element-data.value =
+    grind (known.element-data.is, get_elem?-eq-get_or d 0 {n = end - 1 - i} below, known.wide_words.address_space) in
+  let at : end - (i + 1) + 1 ≡ end - i = omega (known.sub-2.passed, known.sub.passed) in
+  let pos : end - (i + 1) ≡ end - 1 - i = omega (known.sub-2.passed, known.sub.passed) in
+  ( omega (known.i.is, known.loop-i-test.is), inv.1, inv.2
+  , rw (known.i.is) (grind (le_step d (end - (i + 1)) i, at, pos, byte, inv.3)) )
