@@ -5,18 +5,50 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, at_set_other
 from native.List use lengths
 from Rattle.kernel.crate.needs use
-    sched-pick-returns-clause-none-goal, page_table-link_top-returns-goal, page_table-link_mid-returns-goal,
-    page_table-put_leaf-returns-goal, page_table-unlink_mid-returns-goal, page_table-unlink_top-returns-goal,
-    page_table-map-returns-goal, page_table-map_top-returns-goal, page_table-map_top-returns-else-alloc-2-goal,
-    page_table-map_mid-returns-goal, page_table-map_leaf-returns-goal, page_table-unmap_leaf-returns-goal
+    sched-pick-returns-clause-none-goal, page_table-link_top-returns-clause-step-goal,
+    page_table-link_mid-returns-clause-step-goal, page_table-put_leaf-returns-clause-step-goal,
+    page_table-unlink_mid-returns-clause-step-goal, page_table-unlink_top-returns-clause-step-goal,
+    page_table-map-returns-clause-mapped-goal, page_table-map-map_leaf-requires-goal,
+    page_table-map_top-returns-clause-mapped-goal, page_table-map_top-returns-else-alloc-2-clause-mapped-goal,
+    page_table-map_mid-returns-clause-mapped-goal, page_table-map_leaf-returns-clause-mapped-goal,
+    page_table-unmap_leaf-returns-clause-unmapped-goal, page_table-prune-returns-clause-pruned-goal,
+    page_table-destroy-loop-k-preserved-goal, space-print_user-loop-at-preserved-goal,
+    space-write_user-write_u8-requires-goal, space-write_user-loop-i-preserved-goal,
+    space-unmap_fresh-loop-vpn-preserved-goal, space-map_fresh-returns-else-alloc-clause-post-goal,
+    space-map_fresh-map-requires-goal, space-map_fresh-unmap_fresh-then-not-map-requires-goal,
+    space-map_fresh-returns-then-not-map-clause-post-goal, space-map_fresh-loop-vpn-preserved-goal,
+    space-munmap-loop-vpn-preserved-goal, space-map_trampoline-returns-clause-space-goal,
+    loader-copy_segment-loop-done-preserved-goal, loader-map_segment-returns-clause-local-goal,
+    loader-map_segment-returns-then-not-copy_segment-clause-local-goal,
+    loader-fill-returns-then-not-map_fresh-2-clause-local-goal, loader-fill-returns-in_err-frame-clause-local-goal,
+    loader-fill-returns-then-perm-add-clause-local-goal, loader-fill-returns-clause-local-goal,
+    loader-load-returns-then-owns-clause-fresh-goal, loader-load-returns-then-owns-clause-loaded-goal,
+    loader-load-returns-clause-fresh-goal, syscall-get_time-returns-clause-step-goal,
+    loader-map_segment-returns-clause-high-goal, loader-fill-returns-clause-nouser-goal,
+    syscall-trace-returns-clause-step-goal, syscall-dispatch-returns-clause-step-goal,
+    kernel-load_task-returns-else-load-clause-isolated-goal, kernel-load_task-returns-clause-isolated-goal,
+    kernel-trap-returns-clause-isolated-goal, kernel-reap-returns-clause-isolated-goal, kernel-trap-returns-clause-others-goal
 from Rattle.kernel.specs.Paging use
     link_top_ok, link_mid_ok, put_leaf_ok, unlink_mid_ok, unlink_top_ok, pointer, slot, store, Good, Shape,
-    NoEmptyBut, PutLeaf, entry, index, leaf, t0, valid, map_leaf_ok, map_mid_ok, map_top_ok, map_scarce_ok, unmap_ok
+    NoEmptyBut, PutLeaf, entry, index, leaf, t0, t1, valid, map_leaf_ok, map_mid_ok, map_top_ok, map_scarce_ok, unmap_ok, prune_both_ok,
+    IsTable, taken, index_below, translate, noempty_weaken, writes_leaf, writes_mid, writes_top, writes_clear, writes_unmap
 from std.Path use refl, subst, sym
+from Rattle.kernel.specs.Space use
+    freed_step, leaf_data, Owned, UserAt, LentHigh, read_step, write_step, user_not_lent, local_of_low, low_of_user,
+    lent_high_same, unmap_fresh_some, unmap_fresh_none, map_fresh_undo, map_fresh_step, map_fresh_fail_iter, local_same,
+    took_lent, lent_tab, lent_kept, range_mono, Lent, InPool, bool_split, local_map_foreign, local_map_fail,
+    copy_step, map_then_copy, local_chain4, fresh_of, fresh_destroy, step_refl, step_user,
+    high_trans, high_of, high_kernel_kept, high_kernel_fill, high_kernel_none
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
 
 from Rattle.kernel.specs use exited_unless
+from Rattle.kernel.types use kernel-Task
+from Rattle.kernel.specs.Isolation use Isolated, Live, Untouched, iso_fresh, iso_admit, iso_trap_write, iso_step, iso_reap
+from Rattle.kernel.specs.Paging use Same
+from native.List use set, replicate
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, at_set_other
 from Rattle.kernel.specs.Paging use none_set
-from RattleGenerated.Prelude use Some, false, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌≡◌
+from RattleGenerated.Prelude use None, Some, false, true, inl, inr, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌
 
 pub ruleset default_tactic = (auto, at_set_same, at_set_other, lengths, exited_unless, none_set)
 
@@ -32,84 +64,125 @@ sched-pick-returns-clause-none known _ i below ready =
 -- Each step of the page table is one write, and its lemma in specs/Paging.antt says what that
 -- write does.
 
-pub page_table-link_top-returns {𝓁} : page_table-link_top-returns-goal {𝓁}
-page_table-link_top-returns gen known prem =
+pub page_table-link_top-returns-clause-step {𝓁} : page_table-link_top-returns-clause-step-goal {𝓁}
+page_table-link_top-returns-clause-step gen known prem =
   let written : gen.H-Hal.mem known.args.h.new
       ≡ store (gen.H-Hal.mem known.args.h.old) (slot known.args.root known.args.i) (pointer known.args.f) =
-    grind (known.write_entry.ensures.value) in
+    grind (known.write_entry.ensures.memory) in
   rw (written) (link_top_ok (gen.H-Hal.mem known.args.h.old) known.args.root known.args.i known.args.f
     known.requires.0 prem.0 prem.1 prem.2 prem.3)
 
-pub page_table-link_mid-returns {𝓁} : page_table-link_mid-returns-goal {𝓁}
-page_table-link_mid-returns gen ghosts known prem =
+pub page_table-link_mid-returns-clause-step {𝓁} : page_table-link_mid-returns-clause-step-goal {𝓁}
+page_table-link_mid-returns-clause-step gen ghosts known prem =
   let written : gen.H-Hal.mem known.args.h.new
       ≡ store (gen.H-Hal.mem known.args.h.old) (slot known.args.p known.args.j) (pointer known.args.g) =
-    grind (known.write_entry.ensures.value) in
+    grind (known.write_entry.ensures.memory) in
   rw (written) (link_mid_ok (gen.H-Hal.mem known.args.h.old) ghosts.root ghosts.i known.args.j known.args.p
     known.args.g known.requires.0 known.requires.1 prem.0 prem.1 prem.2 prem.3 prem.4)
 
-pub page_table-put_leaf-returns {𝓁} : page_table-put_leaf-returns-goal {𝓁}
-page_table-put_leaf-returns gen ghosts known prem =
-  rw (known.write_entry.ensures.value) (put_leaf_ok (gen.H-Hal.mem known.args.h.old) ghosts.root ghosts.i
+pub page_table-put_leaf-returns-clause-step {𝓁} : page_table-put_leaf-returns-clause-step-goal {𝓁}
+page_table-put_leaf-returns-clause-step gen ghosts known prem =
+  rw (known.write_entry.ensures.memory) (put_leaf_ok (gen.H-Hal.mem known.args.h.old) ghosts.root ghosts.i
     ghosts.j known.args.k known.args.g known.args.value known.requires.0 known.requires.1 known.requires.2
     prem.0 prem.1 prem.2)
 
-pub page_table-unlink_mid-returns {𝓁} : page_table-unlink_mid-returns-goal {𝓁}
-page_table-unlink_mid-returns gen ghosts known prem =
-  rw (known.write_entry.ensures.value) (unlink_mid_ok (gen.H-Hal.mem known.args.h.old) ghosts.root ghosts.i
+pub page_table-unlink_mid-returns-clause-step {𝓁} : page_table-unlink_mid-returns-clause-step-goal {𝓁}
+page_table-unlink_mid-returns-clause-step gen ghosts known prem =
+  rw (known.write_entry.ensures.memory) (unlink_mid_ok (gen.H-Hal.mem known.args.h.old) ghosts.root ghosts.i
     known.args.j known.args.p ghosts.g known.requires.0 known.requires.1 prem.0 prem.1 prem.2 prem.3 prem.4)
 
-pub page_table-unlink_top-returns {𝓁} : page_table-unlink_top-returns-goal {𝓁}
-page_table-unlink_top-returns gen ghosts known prem =
-  rw (known.write_entry.ensures.value) (unlink_top_ok (gen.H-Hal.mem known.args.h.old) known.args.root known.args.i
+pub page_table-unlink_top-returns-clause-step {𝓁} : page_table-unlink_top-returns-clause-step-goal {𝓁}
+page_table-unlink_top-returns-clause-step gen ghosts known prem =
+  rw (known.write_entry.ensures.memory) (unlink_top_ok (gen.H-Hal.mem known.args.h.old) known.args.root known.args.i
     ghosts.p known.requires.0 prem.0 prem.1 prem.2 prem.3)
 
 -- map and unmap: each case is the lemma of that case in specs/Paging.antt, applied to what the
 -- steps ensure. Reads leave memory as it was, which the rewrites carry over.
 
-pub page_table-map_leaf-returns {𝓁} : page_table-map_leaf-returns-goal {𝓁}
-page_table-map_leaf-returns gen ghosts known fr good found free =
-  map_leaf_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.args.h.new) fr ghosts.root known.args.vpn
-    known.args.ppn known.args.perm known.args.g (index 2 known.args.vpn) (index 1 known.args.vpn) (index 0 known.args.vpn)
-    (known.args.ppn * 1024 + 192 + known.args.perm * 2 + 1)
-    good refl refl refl grind found free known.requires.0 known.requires.1 known.requires.2
-    (rw (known.index_of.ensures.value) at known.put_leaf.ensures.value)
+pub page_table-map_leaf-returns-clause-mapped {𝓁} : page_table-map_leaf-returns-clause-mapped-goal {𝓁}
+page_table-map_leaf-returns-clause-mapped gen ghosts known fr good found free =
+  let hk : known.index_of.result < 512 = grind (known.index_of.ensures.value, index_below 0 known.args.vpn) in
+  let tab : IsTable (gen.H-Hal.mem known.args.h.old) ghosts.root known.args.g =
+    inr (inr (index 2 known.args.vpn, index 1 known.args.vpn, index_below 2 known.args.vpn, index_below 1 known.args.vpn, found)) in
+  ( map_leaf_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.args.h.new) fr ghosts.root known.args.vpn
+      known.args.ppn known.args.perm known.args.g (index 2 known.args.vpn) (index 1 known.args.vpn) (index 0 known.args.vpn)
+      (known.args.ppn * 1024 + 192 + known.args.perm * 2 + 1)
+      good refl refl refl grind found free known.requires.0 known.requires.1 known.requires.2
+      (rw (known.index_of.ensures.value) at known.put_leaf.ensures.step)
+  , writes_leaf (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.args.h.new) fr ghosts.root known.args.g
+      known.index_of.result (known.args.ppn * 1024 + 192 + known.args.perm * 2 + 1) hk tab known.put_leaf.ensures.memory )
 
-pub page_table-map_mid-returns {𝓁} : page_table-map_mid-returns-goal {𝓁}
-page_table-map_mid-returns gen ghosts known good found invalid =
-  map_mid_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-alloc.new) (gen.H-Hal.mem known.borrow-link_mid.new)
-    (gen.H-Hal.mem known.args.h.new) known.args.frames.old known.args.frames.new ghosts.root known.args.vpn
-    known.args.ppn known.args.perm known.args.p known.in-Some.field-0
-    (index 2 known.args.vpn) (index 1 known.args.vpn) (index 0 known.args.vpn) (known.args.ppn * 1024 + 192 + known.args.perm * 2 + 1)
-    good refl refl refl grind found invalid known.requires.1 known.requires.2 known.requires.3
-    (known.alloc-g.ensures.got known.in-Some.field-0 known.in-Some.is)
-    (rw (known.index_of-j.ensures.value) at known.link_mid.ensures.value)
-    (rw (known.index_of-k.ensures.value) at known.put_leaf.ensures.value)
+pub page_table-map_mid-returns-clause-mapped {𝓁} : page_table-map_mid-returns-clause-mapped-goal {𝓁}
+page_table-map_mid-returns-clause-mapped gen ghosts known good found invalid =
+  let took = known.alloc-g.ensures.got known.in-Some.field-0 known.in-Some.is in
+  let hj : known.index_of-j.result < 512 = grind (known.index_of-j.ensures.value, index_below 1 known.args.vpn) in
+  let hk : known.index_of-k.result < 512 = grind (known.index_of-k.ensures.value, index_below 0 known.args.vpn) in
+  ( map_mid_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-alloc.new) (gen.H-Hal.mem known.borrow-link_mid.new)
+      (gen.H-Hal.mem known.args.h.new) known.args.frames.old known.args.frames.new ghosts.root known.args.vpn
+      known.args.ppn known.args.perm known.args.p known.in-Some.field-0
+      (index 2 known.args.vpn) (index 1 known.args.vpn) (index 0 known.args.vpn) (known.args.ppn * 1024 + 192 + known.args.perm * 2 + 1)
+      good refl refl refl grind found invalid known.requires.1 known.requires.2 known.requires.3 took
+      (rw (known.index_of-j.ensures.value) at known.link_mid.ensures.step)
+      (rw (known.index_of-k.ensures.value) at known.put_leaf.ensures.step)
+  , writes_mid (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-alloc.new) (gen.H-Hal.mem known.borrow-link_mid.new)
+      (gen.H-Hal.mem known.args.h.new) known.args.frames.old ghosts.root known.args.p known.in-Some.field-0
+      known.index_of-j.result known.index_of-k.result (known.in-Some.field-0 * 1024 + 1)
+      (known.args.ppn * 1024 + 192 + known.args.perm * 2 + 1) hj hk
+      (inr (inl (index 2 known.args.vpn, index_below 2 known.args.vpn, found))) took.1 took.4
+      known.link_mid.ensures.memory known.put_leaf.ensures.memory )
 
-pub page_table-map_top-returns {𝓁} : page_table-map_top-returns-goal {𝓁}
-page_table-map_top-returns gen known good invalid =
-  rw (known.end-frames) (map_top_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-alloc.new)
-    (gen.H-Hal.mem known.borrow-alloc-3.new) (gen.H-Hal.mem known.borrow-link_top.new) (gen.H-Hal.mem known.borrow-link_mid.new)
-    (gen.H-Hal.mem known.args.h.new) known.args.frames.old known.borrow-alloc-2.new known.borrow-alloc-4.new
-    known.args.root known.args.vpn known.args.ppn known.args.perm known.in-Some.field-0 known.in-Some-alloc.field-0
-    (index 2 known.args.vpn) (index 1 known.args.vpn) (index 0 known.args.vpn) (known.args.ppn * 1024 + 192 + known.args.perm * 2 + 1)
-    good refl refl refl grind invalid known.requires.1 known.requires.2 known.requires.3
-    (known.alloc-p.ensures.got known.in-Some.field-0 known.in-Some.is)
-    (known.alloc-g.ensures.got known.in-Some-alloc.field-0 known.in-Some-alloc.is)
-    (rw (known.index_of-i.ensures.value) at known.link_top.ensures.value)
-    (rw (known.index_of-j.ensures.value) at known.link_mid.ensures.value)
-    (rw (known.index_of-k.ensures.value) at known.put_leaf.ensures.value))
+pub page_table-map_top-returns-clause-mapped {𝓁} : page_table-map_top-returns-clause-mapped-goal {𝓁}
+page_table-map_top-returns-clause-mapped gen known good invalid =
+  let tq = known.alloc-p.ensures.got known.in-Some.field-0 known.in-Some.is in
+  let tg = known.alloc-g.ensures.got known.in-Some-alloc.field-0 known.in-Some-alloc.is in
+  let gq : known.in-Some-alloc.field-0 ≢ known.in-Some.field-0 = λ e. grind (e, tg.1, tq.2) in
+  let fg : taken known.args.frames.old known.in-Some-alloc.field-0 ≡ false = grind (tg.1, tq.3 known.in-Some-alloc.field-0 gq) in
+  let hi : known.index_of-i.result < 512 = grind (known.index_of-i.ensures.value, index_below 2 known.args.vpn) in
+  let hj : known.index_of-j.result < 512 = grind (known.index_of-j.ensures.value, index_below 1 known.args.vpn) in
+  let hk : known.index_of-k.result < 512 = grind (known.index_of-k.ensures.value, index_below 0 known.args.vpn) in
+  rw (known.end-frames)
+  ( map_top_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-alloc.new)
+      (gen.H-Hal.mem known.borrow-alloc-3.new) (gen.H-Hal.mem known.borrow-link_top.new) (gen.H-Hal.mem known.borrow-link_mid.new)
+      (gen.H-Hal.mem known.args.h.new) known.args.frames.old known.borrow-alloc-2.new known.borrow-alloc-4.new
+      known.args.root known.args.vpn known.args.ppn known.args.perm known.in-Some.field-0 known.in-Some-alloc.field-0
+      (index 2 known.args.vpn) (index 1 known.args.vpn) (index 0 known.args.vpn) (known.args.ppn * 1024 + 192 + known.args.perm * 2 + 1)
+      good refl refl refl grind invalid known.requires.1 known.requires.2 known.requires.3 tq tg
+      (rw (known.index_of-i.ensures.value) at known.link_top.ensures.step)
+      (rw (known.index_of-j.ensures.value) at known.link_mid.ensures.step)
+      (rw (known.index_of-k.ensures.value) at known.put_leaf.ensures.step)
+  , writes_top (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-alloc.new)
+      (gen.H-Hal.mem known.borrow-alloc-3.new) (gen.H-Hal.mem known.borrow-link_top.new) (gen.H-Hal.mem known.borrow-link_mid.new)
+      (gen.H-Hal.mem known.args.h.new) known.args.frames.old known.args.root known.in-Some.field-0 known.in-Some-alloc.field-0
+      known.index_of-i.result known.index_of-j.result known.index_of-k.result
+      (known.in-Some.field-0 * 1024 + 1) (known.in-Some-alloc.field-0 * 1024 + 1)
+      (known.args.ppn * 1024 + 192 + known.args.perm * 2 + 1) hi hj hk tq.1 fg tq.4 tg.4
+      known.link_top.ensures.memory known.link_mid.ensures.memory known.put_leaf.ensures.memory )
 
-pub page_table-map_top-returns-else-alloc-2 {𝓁} : page_table-map_top-returns-else-alloc-2-goal {𝓁}
-page_table-map_top-returns-else-alloc-2 gen known good invalid =
+pub page_table-map_top-returns-else-alloc-2-clause-mapped {𝓁} : page_table-map_top-returns-else-alloc-2-clause-mapped-goal {𝓁}
+page_table-map_top-returns-else-alloc-2-clause-mapped gen known good invalid =
   let none = known.alloc-g.ensures.none known.in-None-alloc.is in
-  rw (known.end-h, none.2) (map_scarce_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-alloc.new)
-    known.args.frames.old known.borrow-alloc-2.new known.borrow-alloc-4.new known.args.frames.new
-    known.args.root known.args.vpn known.args.ppn known.args.perm known.in-Some.field-0 good
-    (known.alloc-p.ensures.got known.in-Some.field-0 known.in-Some.is) none.0 none.1 known.free.ensures.value)
+  let tq = known.alloc-p.ensures.got known.in-Some.field-0 known.in-Some.is in
+  rw (known.end-h, none.2)
+  ( map_scarce_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-alloc.new)
+      known.args.frames.old known.borrow-alloc-2.new known.borrow-alloc-4.new known.args.frames.new
+      known.args.root known.args.vpn known.args.ppn known.args.perm known.in-Some.field-0 good tq none.0 none.1 known.free.ensures.value
+  , writes_clear (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-alloc.new) known.args.frames.old
+      known.args.root known.in-Some.field-0 tq.1 tq.4 )
 
-pub page_table-map-returns {𝓁} : page_table-map-returns-goal {𝓁}
-page_table-map-returns gen known good =
+pub page_table-map-map_leaf-requires {𝓁} : page_table-map-map_leaf-requires-goal {𝓁}
+page_table-map-map_leaf-requires gen known =
+  let found : t0 (gen.H-Hal.mem known.args.h.old) known.args.root (index 2 known.args.vpn) (index 1 known.args.vpn)
+      ≡ Some known.in-Some-down_of.field-0 =
+    grind ( known.down_of-g.ensures.value, known.down_of-p.ensures.value, known.in-Some.is, known.in-Some-down_of.is
+          , known.index_of-i.ensures.value, known.index_of-j.ensures.value ) in
+  let tab : IsTable (gen.H-Hal.mem known.args.h.old) known.args.root known.in-Some-down_of.field-0 =
+    inr (inr (index 2 known.args.vpn, index 1 known.args.vpn, index_below 2 known.args.vpn, index_below 1 known.args.vpn, found)) in
+  ( grind, grind, grind, grind
+  , λ e. (known.requires known.in-Some-down_of.field-0
+           (grind (e, known.leaf_at.ensures.value, known.down_of-g.ensures.value, known.down_of-p.ensures.value))).1 tab )
+
+pub page_table-map-returns-clause-mapped {𝓁} : page_table-map-returns-clause-mapped-goal {𝓁}
+page_table-map-returns-clause-mapped gen known good =
   let same : gen.H-Hal.mem known.borrow-leaf_at.new ≡ gen.H-Hal.mem known.args.h.old =
     grind (known.leaf_at.ensures.value, known.down_of-g.ensures.value, known.down_of-p.ensures.value) in
   let found : t0 (gen.H-Hal.mem known.borrow-leaf_at.new) known.args.root (index 2 known.args.vpn) (index 1 known.args.vpn)
@@ -120,11 +193,11 @@ page_table-map-returns gen known good =
       && leaf (entry (gen.H-Hal.mem known.borrow-leaf_at.new) known.in-Some-down_of.field-0 (index 0 known.args.vpn))) ≡ false =
     grind (known.leaf_at.ensures.value, known.if-leaf_at.is, known.index_of.ensures.value) in
   rw (known.end-frames, ← same)
-    (known.map_leaf.ensures.value known.args.frames.old (subst (λ m. Good m known.args.frames.old known.args.root) (sym same) good)
+    (known.map_leaf.ensures.mapped known.args.frames.old (subst (λ m. Good m known.args.frames.old known.args.root) (sym same) good)
       found free)
 
-pub page_table-unmap_leaf-returns {𝓁} : page_table-unmap_leaf-returns-goal {𝓁}
-page_table-unmap_leaf-returns gen known good found1 found0 isvalid isleaf =
+pub page_table-unmap_leaf-returns-clause-unmapped {𝓁} : page_table-unmap_leaf-returns-clause-unmapped-goal {𝓁}
+page_table-unmap_leaf-returns-clause-unmapped gen known good found1 found0 isvalid isleaf =
   let read : gen.H-Hal.mem known.borrow-read_entry.new ≡ gen.H-Hal.mem known.args.h.old = known.read_entry-pte.ensures.value.1 in
   let put : Shape (gen.H-Hal.mem known.args.h.old) known.args.root
       × NoEmptyBut (gen.H-Hal.mem known.args.h.old) known.args.root known.args.g
@@ -135,10 +208,512 @@ page_table-unmap_leaf-returns gen known good found1 found0 isvalid isleaf =
                 × t0 m known.args.root (index 2 known.args.vpn) (index 1 known.args.vpn) ≡ Some known.args.g →
                 PutLeaf m (gen.H-Hal.mem known.borrow-put_leaf.new) known.args.root
                   (index 2 known.args.vpn) (index 1 known.args.vpn) (index 0 known.args.vpn) known.args.g 0)
-      read (rw (known.index_of-k.ensures.value) at known.put_leaf.ensures.value) in
+      read (rw (known.index_of-k.ensures.value) at known.put_leaf.ensures.step) in
+  let pl = put (good.0, noempty_weaken (gen.H-Hal.mem known.args.h.old) known.args.root known.args.g good.0 good.1, found0) in
+  let hk : known.index_of-k.result < 512 = grind (known.index_of-k.ensures.value, index_below 0 known.args.vpn) in
+  let m1 : gen.H-Hal.mem known.borrow-put_leaf.new ≡ store (gen.H-Hal.mem known.args.h.old) (slot known.args.g known.index_of-k.result) 0 =
+    grind (known.put_leaf.ensures.memory, read) in
+  let t1new : t1 (gen.H-Hal.mem known.borrow-put_leaf.new) known.args.root known.index_of-i.result ≡ Some known.args.p =
+    grind (pl.4, found1, known.index_of-i.ensures.value) in
   rw (known.ppn_of.ensures.value, known.perm_of.ensures.value, known.read_entry-pte.ensures.value.0, known.index_of-k.ensures.value)
-    (unmap_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-put_leaf.new) (gen.H-Hal.mem known.args.h.new)
+  ( unmap_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-put_leaf.new) (gen.H-Hal.mem known.args.h.new)
       known.args.frames.old known.args.frames.new known.args.root known.args.vpn known.args.p known.args.g
       (index 2 known.args.vpn) (index 1 known.args.vpn) (index 0 known.args.vpn) good refl refl refl
       found1 found0 isvalid isleaf put
-      (rw (known.index_of-i.ensures.value, known.index_of-j.ensures.value) at known.prune.ensures.value))
+      (rw (known.index_of-i.ensures.value, known.index_of-j.ensures.value) at known.prune.ensures.pruned)
+  , writes_unmap (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-put_leaf.new) (gen.H-Hal.mem known.args.h.new)
+      known.args.frames.old known.args.root known.args.g known.index_of-k.result hk
+      (inr (inr (index 2 known.args.vpn, index 1 known.args.vpn, index_below 2 known.args.vpn, index_below 1 known.args.vpn, found0)))
+      m1 pl.3 (known.prune.ensures.writes t1new) )
+
+pub page_table-prune-returns-clause-pruned {𝓁} : page_table-prune-returns-clause-pruned-goal {𝓁}
+page_table-prune-returns-clause-pruned gen known prem =
+  prune_both_ok (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-unlink_mid.new) (gen.H-Hal.mem known.args.h.new)
+    known.args.frames.old known.borrow-free.new known.args.frames.new known.args.root known.args.i known.args.j known.args.p
+    known.args.g known.requires.0 known.requires.1 prem.0 prem.1 prem.2 prem.3 prem.4
+    (known.is_empty.ensures.empty known.if-not-is_empty.is)
+    (rw (known.is_empty.ensures.memory) at known.unlink_mid.ensures.step)
+    known.free.ensures.value
+    (known.is_empty-2.ensures.empty known.if-not-is_empty-2.is)
+    (rw (known.is_empty-2.ensures.memory) at known.unlink_top.ensures.step)
+    known.free-2.ensures.value
+
+-- destroy: a leaf frame given back was a data frame of the space.
+pub page_table-destroy-loop-k-preserved {𝓁} : page_table-destroy-loop-k-preserved-goal {𝓁}
+page_table-destroy-loop-k-preserved gen known =
+  let inv = known.loop-k.invariant in
+  let read = known.read_entry-pte.ensures.value in
+  elim known.after-if-is_valid.branch [
+  | inl way ↦
+      let fr = way.free.ensures.value in
+      let pte : known.read_entry-pte.result ≡ entry (gen.H-Hal.mem known.args.h.old) known.in-Some-down_of.field-0 known.loop-k.k =
+        grind (read.0, inv.0) in
+      let own : Owned (gen.H-Hal.mem known.args.h.old) known.args.frames.old known.args.root way.ppn_of-then-owns.result =
+        inr (rw (way.ppn_of-then-owns.ensures.value, pte)
+          (leaf_data (gen.H-Hal.mem known.args.h.old) known.args.frames.old known.args.root known.loop-i.i known.loop-j.j
+            known.loop-k.k known.in-Some-down_of.field-0 inv.7 inv.8 known.loop-k-test.is inv.11
+            (grind (known.is_valid.ensures.value, way.if-is_valid.is, pte))
+            (grind (way.is_leaf.ensures.value, way.if-is_leaf.is, pte))
+            (grind (way.owns.ensures.value, way.if-owns.is, way.ppn_of.ensures.value, way.ppn_of-then-owns.ensures.value, pte, inv.2, inv.3)))) in
+      rw (way.frames-is)
+      ( grind (read.1, inv.0), grind (read.2, inv.1), grind (fr.3, inv.2), grind (fr.4, inv.3), inv.4, inv.5
+      , freed_step (gen.H-Hal.mem known.args.h.old) known.args.frames.old known.loop-k.frames way.borrow-free.new
+          known.args.root way.ppn_of-then-owns.result inv.6 fr own
+      , inv.7, inv.8, grind (known.k.is, known.loop-k-test.is), inv.10, inv.11 )
+  | inr way ↦
+      rw (way.frames-is)
+      ( grind (read.1, inv.0), grind (read.2, inv.1), inv.2, inv.3, inv.4, inv.5, inv.6
+      , inv.7, inv.8, grind (known.k.is, known.loop-k-test.is), inv.10, inv.11 ) ]
+
+-- print_user: each page printed is user memory readable by the user.
+pub space-print_user-loop-at-preserved {𝓁} : space-print_user-loop-at-preserved-goal {𝓁}
+space-print_user-loop-at-preserved gen known =
+  let inv = known.loop-at.invariant in
+  let um = known.user_pa-pa.ensures.memory in
+  let cw = known.console_write_phys.ensures.value in
+  let ua : UserAt (gen.H-Hal.mem known.args.h.old) known.args.root known.loop-at.at 1 known.in-Some.field-0 =
+    rw (← inv.0) (known.user_pa-pa.ensures.found known.in-Some.field-0 known.in-Some.is) in
+  let nbound : (known.if-end-room.n ≤ known.end.result - known.loop-at.at) × (known.if-end-room.n ≤ 4096 - known.loop-at.at % 4096) =
+    grind (known.if-end-room, known.room.is) in
+  ( grind (cw.0, um.0, inv.0), grind (cw.1, um.1, inv.1), grind (inv.2, known.at.is), grind (inv.3, known.at.is, nbound.0)
+  , inv.4
+  , rw (known.at.is)
+      (read_step (gen.H-Hal.mem known.args.h.old) known.args.root known.args.va known.loop-at.at known.if-end-room.n 1
+        known.in-Some.field-0 inv.5 ua inv.2 nbound.1) )
+
+pub space-write_user-write_u8-requires {𝓁} : space-write_user-write_u8-requires-goal {𝓁}
+space-write_user-write_u8-requires gen known =
+  let inv = known.loop-i.invariant in
+  let lo = local_of_low (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-i.h) known.requires.0 known.args.root known.requires.1
+             (low_of_user (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-i.h) known.args.root known.args.va known.loop-i.i inv.2.0) in
+  let lh : LentHigh (gen.H-Hal.mem known.loop-i.h) known.args.root (gen.H-Hal.lent known.args.h.old) =
+    lent_high_same (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-i.h) known.args.root (gen.H-Hal.lent known.args.h.old) known.requires.2 lo.1 in
+  let ua = known.user_pa-pa.ensures.found known.in-Some.field-0 known.in-Some.is in
+  rw (known.user_pa-pa.ensures.memory.1, inv.0)
+    (user_not_lent (gen.H-Hal.mem known.loop-i.h) known.args.root _ 2 known.in-Some.field-0 (gen.H-Hal.lent known.args.h.old) lh ua)
+
+pub space-write_user-loop-i-preserved {𝓁} : space-write_user-loop-i-preserved-goal {𝓁}
+space-write_user-loop-i-preserved gen known =
+  let inv = known.loop-i.invariant in
+  let um = known.user_pa-pa.ensures.memory in
+  let wv = known.write_u8.ensures.value in
+  let ua : UserAt (gen.H-Hal.mem known.loop-i.h) known.args.root (known.args.va + known.loop-i.i) 2 known.in-Some.field-0 =
+    grind (known.user_pa-pa.ensures.found known.in-Some.field-0 known.in-Some.is) in
+  ( grind (wv.1, um.1, inv.0), grind (inv.1, known.loop-i-test.is, known.i.is)
+  , rw (known.i.is)
+      (write_step (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-i.h) (gen.H-Hal.mem known.borrow-write_u8.new) known.requires.0 known.args.root
+        known.args.va known.loop-i.i known.in-Some.field-0 known.element-bytes.value known.requires.1 inv.2 ua
+        (grind (wv.0, um.0))) )
+
+-- unmap_fresh and map_fresh: each step is a lemma of specs/Space.antt.
+
+pub space-unmap_fresh-loop-vpn-preserved {𝓁} : space-unmap_fresh-loop-vpn-preserved-goal {𝓁}
+space-unmap_fresh-loop-vpn-preserved gen known =
+  let inv = known.loop-vpn.invariant in
+  let ue = known.unmap.ensures in
+  let um = ue.unmapped inv.1.0.5.0 in
+  elim known.after-match-unmap.branch [
+  | inl way ↦
+      rw (way.frames-is, known.vpn.is)
+      ( grind (ue.lent, inv.0)
+      , unmap_fresh_some (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-unmap-2.new)
+          known.args.frames.old known.loop-vpn.frames known.borrow-unmap.new way.borrow-free.new known.args.root
+          (gen.H-Hal.lent known.args.h.old) known.args.start known.args.end known.loop-vpn.vpn way.in-Some.field-0.0
+          way.in-Some.field-0.1 known.unmap.result inv.1 known.loop-vpn-test.is known.requires.2 um ue.pool.0 ue.pool.1
+          (grind (way.in-Some.is)) way.free.ensures.value )
+  | inr way ↦
+      rw (way.frames-is, known.vpn.is)
+      ( grind (ue.lent, inv.0)
+      , unmap_fresh_none (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-unmap-2.new)
+          known.args.frames.old known.loop-vpn.frames known.borrow-unmap.new known.args.root (gen.H-Hal.lent known.args.h.old)
+          known.args.start known.args.end known.loop-vpn.vpn known.unmap.result inv.1 known.loop-vpn-test.is
+          known.requires.2 um ue.pool.0 ue.pool.1 ) ]
+
+pub space-map_fresh-returns-else-alloc-clause-post {𝓁} : space-map_fresh-returns-else-alloc-clause-post-goal {𝓁}
+space-map_fresh-returns-else-alloc-clause-post gen known =
+  let inv = known.loop-vpn.invariant in
+  let ae = known.alloc-ppn.ensures in
+  let none = ae.none known.in-None.is in
+  let l12 = local_same (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) known.loop-vpn.frames known.borrow-alloc-2.new
+              known.args.root inv.1.0.5 none.2 none.1 ae.range.0 ae.range.1 in
+  let post = rw (ae.lent, inv.0) at known.unmap_fresh.ensures.post in
+  map_fresh_undo (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) (gen.H-Hal.mem known.args.h.new)
+    known.args.frames.old known.loop-vpn.frames known.borrow-alloc-2.new known.args.frames.new known.args.root
+    (gen.H-Hal.lent known.args.h.old) known.args.start known.args.end known.args.flags known.loop-vpn.vpn inv.1 l12.0 l12.1
+    post.0 post.1 post.2 post.3
+
+pub space-map_fresh-map-requires {𝓁} : space-map_fresh-map-requires-goal {𝓁}
+space-map_fresh-map-requires gen known =
+  let inv = known.loop-vpn.invariant in
+  let ae = known.alloc-ppn.ensures in
+  let tl = took_lent (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) known.loop-vpn.frames known.borrow-alloc-2.new
+             known.args.root (gen.H-Hal.lent known.args.h.old) known.in-Some.field-0 inv.1.0.5 inv.1.1
+             (ae.got known.in-Some.field-0 known.in-Some.is) ae.range.0 ae.range.1 in
+  rw (ae.lent, inv.0) (lent_tab (gen.H-Hal.mem known.borrow-alloc.new) known.borrow-alloc-2.new known.args.root (gen.H-Hal.lent known.args.h.old) tl.1)
+
+pub space-map_fresh-loop-vpn-preserved {𝓁} : space-map_fresh-loop-vpn-preserved-goal {𝓁}
+space-map_fresh-loop-vpn-preserved gen known =
+  let inv = known.loop-vpn.invariant in
+  let ae = known.alloc-ppn.ensures in
+  let took = ae.got known.in-Some.field-0 known.in-Some.is in
+  let tl = took_lent (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) known.loop-vpn.frames known.borrow-alloc-2.new
+             known.args.root (gen.H-Hal.lent known.args.h.old) known.in-Some.field-0 inv.1.0.5 inv.1.1 took ae.range.0 ae.range.1 in
+  let me = known.map.ensures in
+  rw (known.vpn.is)
+  ( grind (me.lent, ae.lent, inv.0)
+  , map_fresh_step (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) (gen.H-Hal.mem known.borrow-map-2.new)
+      known.args.frames.old known.loop-vpn.frames known.borrow-alloc-2.new known.borrow-map.new known.args.root
+      (gen.H-Hal.lent known.args.h.old) known.args.start known.args.end known.args.flags known.loop-vpn.vpn known.in-Some.field-0
+      inv.1 known.loop-vpn-test.is known.requires.2 took ae.range.0 ae.range.1
+      (rw (known.if-not-map.is) at (me.mapped tl.0.0)) me.pool.0 me.pool.1 )
+
+pub space-map_fresh-unmap_fresh-then-not-map-requires {𝓁} : space-map_fresh-unmap_fresh-then-not-map-requires-goal {𝓁}
+space-map_fresh-unmap_fresh-then-not-map-requires gen known =
+  let inv = known.loop-vpn.invariant in
+  let ae = known.alloc-ppn.ensures in
+  let took = ae.got known.in-Some.field-0 known.in-Some.is in
+  let tl = took_lent (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) known.loop-vpn.frames known.borrow-alloc-2.new
+             known.args.root (gen.H-Hal.lent known.args.h.old) known.in-Some.field-0 inv.1.0.5 inv.1.1 took ae.range.0 ae.range.1 in
+  let me = known.map.ensures in
+  let fi = map_fresh_fail_iter (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) (gen.H-Hal.mem known.borrow-map-2.new)
+      known.loop-vpn.frames known.borrow-alloc-2.new known.borrow-map.new known.borrow-free.new known.args.root
+      known.loop-vpn.vpn known.in-Some.field-0 known.args.flags inv.1.0.5 took ae.range.0 ae.range.1
+      (rw (known.if-not-map.is) at (me.mapped tl.0.0)) me.pool.0 me.pool.1 known.free.ensures.value in
+  rw (me.lent, ae.lent, inv.0)
+  ( fi.0.5
+  , lent_kept (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-map-2.new) known.loop-vpn.frames known.borrow-free.new known.args.root
+      (gen.H-Hal.lent known.args.h.old) inv.1.0.5 inv.1.1 fi.0 (λ b _. fi.1 b)
+  , range_mono (gen.H-Hal.lent known.args.h.old) known.loop-vpn.vpn known.args.end known.requires.2 inv.1.3
+  , inv.1.2 )
+
+pub space-map_fresh-returns-then-not-map-clause-post {𝓁} : space-map_fresh-returns-then-not-map-clause-post-goal {𝓁}
+space-map_fresh-returns-then-not-map-clause-post gen known =
+  let inv = known.loop-vpn.invariant in
+  let ae = known.alloc-ppn.ensures in
+  let took = ae.got known.in-Some.field-0 known.in-Some.is in
+  let tl = took_lent (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) known.loop-vpn.frames known.borrow-alloc-2.new
+             known.args.root (gen.H-Hal.lent known.args.h.old) known.in-Some.field-0 inv.1.0.5 inv.1.1 took ae.range.0 ae.range.1 in
+  let me = known.map.ensures in
+  let fi = map_fresh_fail_iter (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-alloc.new) (gen.H-Hal.mem known.borrow-map-2.new)
+      known.loop-vpn.frames known.borrow-alloc-2.new known.borrow-map.new known.borrow-free.new known.args.root
+      known.loop-vpn.vpn known.in-Some.field-0 known.args.flags inv.1.0.5 took ae.range.0 ae.range.1
+      (rw (known.if-not-map.is) at (me.mapped tl.0.0)) me.pool.0 me.pool.1 known.free.ensures.value in
+  let post = rw (me.lent, ae.lent, inv.0) at known.unmap_fresh-then-not-map.ensures.post in
+  map_fresh_undo (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-vpn.h) (gen.H-Hal.mem known.borrow-map-2.new) (gen.H-Hal.mem known.args.h.new)
+    known.args.frames.old known.loop-vpn.frames known.borrow-free.new known.args.frames.new known.args.root
+    (gen.H-Hal.lent known.args.h.old) known.args.start known.args.end known.args.flags known.loop-vpn.vpn inv.1 fi.0 fi.1
+    post.0 post.1 post.2 post.3
+
+pub space-munmap-loop-vpn-preserved {𝓁} : space-munmap-loop-vpn-preserved-goal {𝓁}
+space-munmap-loop-vpn-preserved gen known =
+  let inv = known.loop-vpn.invariant in
+  let tr = known.translate-perm.ensures in
+  let here : translate (gen.H-Hal.mem known.args.h.old) known.args.root known.loop-vpn.vpn
+      ≡ Some (known.in-Some.field-0.0, known.in-Some.field-0.1) =
+    grind (tr.mapping known.requires.0.0.0.0, known.in-Some.is, inv.0) in
+  ( grind (tr.memory, inv.0), grind (tr.lent, inv.1), inv.2, grind (inv.3, known.vpn.is)
+  , λ v a b. elim (same_or_not v known.loop-vpn.vpn) [
+      | inl e ↦ (known.in-Some.field-0.0, known.in-Some.field-0.1, grind (here, e), known.if-perm-eq0.is)
+      | inr ne ↦ inv.4 v a (grind (b, ne, known.vpn.is)) ] )
+
+-- The trampoline's frame lies outside the allocator's, and its page is a high one.
+pub space-map_trampoline-returns-clause-space {𝓁} : space-map_trampoline-returns-clause-space-goal {𝓁}
+space-map_trampoline-returns-clause-space gen known sp =
+  let me = known.map.ensures in
+  let mp = me.mapped sp.0 in
+  let away : InPool known.args.frames.old known.floor-frame.result → ⊥ =
+    λ pool. grind (known.owns.ensures.value, known.if-owns.is, pool) in
+  let up : 2 ^ 26 ≤ known.floor.result % 2 ^ 27 = grind (known.floor.ensures.value) in
+  elim (bool_split known.map.result) [
+  | inl ok ↦
+      local_map_foreign (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.args.h.new) known.args.frames.old known.args.frames.new
+        known.args.root known.floor.result known.floor-frame.result _ sp away up (rw (ok) at mp) me.pool.0 me.pool.1
+  | inr failed ↦
+      (local_map_fail (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.args.h.new) known.args.frames.old known.args.frames.new
+        known.args.root known.floor.result known.floor-frame.result _ sp (rw (failed) at mp) me.pool.0 me.pool.1).0 ]
+
+-- The loader: copying a segment writes only frames of user pages.
+pub loader-copy_segment-loop-done-preserved {𝓁} : loader-copy_segment-loop-done-preserved-goal {𝓁}
+loader-copy_segment-loop-done-preserved gen known =
+  let inv = known.loop-done.invariant in
+  let tr = known.translate-ppn.ensures in
+  let cp = known.copy_to.ensures.value in
+  let here : translate (gen.H-Hal.mem known.loop-done.h) known.args.root known.floor.result
+      ≡ Some (known.in-Some.field-0.0, known.in-Some.field-0.1) =
+    grind (tr.mapping known.requires.1.0.0.0, known.in-Some.is) in
+  ( copy_step (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.loop-done.h) (gen.H-Hal.mem known.borrow-copy_to.new) known.requires.0 known.args.root
+      known.floor.result known.in-Some.field-0.0 known.in-Some.field-0.1 known.requires.1 inv.0 here
+      (grind (known.floor.ensures.value, known.if-va-ge274877906944.is))
+      (λ a apart. grind (cp.0 a (λ e. apart (grind (e, known.in_page.is))), tr.memory))
+  , grind (cp.1, tr.lent, inv.1) )
+
+-- The loader maps no page at or above 2^26 for user mode.
+pub loader-map_segment-returns-clause-high {𝓁} : loader-map_segment-returns-clause-high-goal {𝓁}
+loader-map_segment-returns-clause-high gen known e _ =
+  let post = known.map_fresh.ensures.post in
+  let mid = gen.H-Hal.mem known.borrow-map_fresh.new in
+  high_trans (gen.H-Hal.mem known.args.h.old) mid (gen.H-Hal.mem known.args.h.new) known.args.root
+    (high_of (gen.H-Hal.mem known.args.h.old) mid known.args.root known.floor-start.result known.ceil-end.result post.2
+      (grind (known.if-end-floor.is, known.floor.ensures.value)))
+    (λ b _. (local_of_low mid (gen.H-Hal.mem known.args.h.new) known.args.frames.new known.args.root post.0.5
+      known.copy_segment.ensures.writes).1 b)
+
+pub loader-fill-returns-clause-nouser {𝓁} : loader-fill-returns-clause-nouser-goal {𝓁}
+loader-fill-returns-clause-nouser gen known hk top tf _ =
+  let r = known.args.root in
+  let m1 = gen.H-Hal.mem known.borrow-map_trampoline-2.new in
+  let m2 = gen.H-Hal.mem known.borrow-map_segments.new in
+  let m3 = gen.H-Hal.mem known.borrow-map_fresh.new in
+  let m4 = gen.H-Hal.mem known.borrow-map_fresh-3.new in
+  let hk1 = known.map_trampoline.ensures.nouser known.requires.0.0 hk in
+  let hk2 = high_kernel_kept m1 m2 r hk1
+      (known.map_segments-end_vpn.ensures.high known.in_ok-end_vpn.field-0 (grind (known.in_ok-end_vpn.is))) in
+  let hk3 = high_kernel_kept m2 m3 r hk2
+      (high_of m2 m3 r known.floor.result known.floor-2.result known.map_fresh.ensures.post.2
+        (grind (known.floor-2.ensures.value, known.if-stack_top-gt274877906944.is))) in
+  let p2 = known.map_fresh-2.ensures.post in
+  rw (known.translate-frame.ensures.memory)
+    (high_kernel_fill m3 m4 r 4503599627370494 known.floor-3.result (1 + 2) known.map_fresh-2.result hk3 p2.2 p2.3 p2.4 omega)
+
+pub loader-map_segment-returns-clause-local {𝓁} : loader-map_segment-returns-clause-local-goal {𝓁}
+loader-map_segment-returns-clause-local gen known =
+  map_then_copy _ _ _ known.args.frames.old known.args.frames.new _ _ _ _ _ _ known.map_fresh.ensures.post known.copy_segment.ensures.writes
+
+pub loader-map_segment-returns-then-not-copy_segment-clause-local {𝓁} : loader-map_segment-returns-then-not-copy_segment-clause-local-goal {𝓁}
+loader-map_segment-returns-then-not-copy_segment-clause-local gen known =
+  map_then_copy _ _ _ known.args.frames.old known.args.frames.new _ _ _ _ _ _ known.map_fresh.ensures.post known.copy_segment.ensures.writes
+
+-- fill: the trampoline, the segments, the stack and the TrapContext page, one local change each.
+pub loader-fill-returns-then-not-map_fresh-2-clause-local {𝓁} : loader-fill-returns-then-not-map_fresh-2-clause-local-goal {𝓁}
+loader-fill-returns-then-not-map_fresh-2-clause-local gen known =
+  rw (known.end-h) (local_chain4 known.args.frames.old known.borrow-map_trampoline.new known.borrow-map_segments-2.new
+      known.borrow-map_fresh-2.new known.args.frames.new (known.map_trampoline.ensures.space known.requires.0) known.map_segments-end_vpn.ensures.local
+      known.map_fresh.ensures.post.0 known.map_fresh-2.ensures.post.0)
+
+pub loader-fill-returns-in_err-frame-clause-local {𝓁} : loader-fill-returns-in_err-frame-clause-local-goal {𝓁}
+loader-fill-returns-in_err-frame-clause-local gen known =
+  rw (known.translate-frame.ensures.memory) (local_chain4 known.args.frames.old known.borrow-map_trampoline.new known.borrow-map_segments-2.new
+      known.borrow-map_fresh-2.new known.args.frames.new (known.map_trampoline.ensures.space known.requires.0) known.map_segments-end_vpn.ensures.local
+      known.map_fresh.ensures.post.0 known.map_fresh-2.ensures.post.0)
+
+pub loader-fill-returns-then-perm-add-clause-local {𝓁} : loader-fill-returns-then-perm-add-clause-local-goal {𝓁}
+loader-fill-returns-then-perm-add-clause-local gen known =
+  rw (known.translate-frame.ensures.memory) (local_chain4 known.args.frames.old known.borrow-map_trampoline.new known.borrow-map_segments-2.new
+      known.borrow-map_fresh-2.new known.args.frames.new (known.map_trampoline.ensures.space known.requires.0) known.map_segments-end_vpn.ensures.local
+      known.map_fresh.ensures.post.0 known.map_fresh-2.ensures.post.0)
+
+pub loader-fill-returns-clause-local {𝓁} : loader-fill-returns-clause-local-goal {𝓁}
+loader-fill-returns-clause-local gen known =
+  rw (known.translate-frame.ensures.memory) (local_chain4 known.args.frames.old known.borrow-map_trampoline.new known.borrow-map_segments-2.new
+      known.borrow-map_fresh-2.new known.args.frames.new (known.map_trampoline.ensures.space known.requires.0) known.map_segments-end_vpn.ensures.local
+      known.map_fresh.ensures.post.0 known.map_fresh-2.ensures.post.0)
+
+-- load: a new root, then one local change of its space, so only frames that were free change.
+pub loader-load-returns-then-owns-clause-fresh {𝓁} : loader-load-returns-then-owns-clause-fresh-goal {𝓁}
+loader-load-returns-then-owns-clause-fresh gen known =
+  let nr = known.new_root-root.ensures in
+  let got = nr.got known.in_ok-root.field-0 known.in_ok-root.is in
+  let fr = fresh_of (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-new_root-2.new) (gen.H-Hal.mem known.borrow-fill.new) known.args.frames.old
+      known.borrow-new_root.new known.borrow-fill-2.new known.in_ok-root.field-0 got.2 nr.range.0 nr.range.1
+      known.fill.ensures.local in
+  rw (known.end-h, known.end-frames) fr.0
+
+pub loader-load-returns-then-owns-clause-loaded {𝓁} : loader-load-returns-then-owns-clause-loaded-goal {𝓁}
+loader-load-returns-then-owns-clause-loaded gen known =
+  let nr = known.new_root-root.ensures in
+  let got = nr.got known.in_ok-root.field-0 known.in_ok-root.is in
+  let fr = fresh_of (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-new_root-2.new) (gen.H-Hal.mem known.borrow-fill.new) known.args.frames.old
+      known.borrow-new_root.new known.borrow-fill-2.new known.in_ok-root.field-0 got.2 nr.range.0 nr.range.1
+      known.fill.ensures.local in
+  λ img e.
+    let er : img.root ≡ known.in_ok-root.field-0 = grind (e) in
+    let et : img.trap_frame ≡ known.in-Some.field-0.1 = grind (e) in
+    rw (er, et, known.end-h, known.end-frames)
+    ( known.fill.ensures.local.5, fr.1
+    , known.fill.ensures.trap known.in-Some.field-0.0 known.in-Some.field-0.1 (grind (known.in-Some.is))
+    , grind (known.owns.ensures.value, known.if-owns.is)
+    , known.fill.ensures.nouser (high_kernel_none (gen.H-Hal.mem known.borrow-new_root-2.new) known.in_ok-root.field-0 got.1)
+        known.in-Some.field-0.0 known.in-Some.field-0.1 (grind (known.in-Some.is)) )
+
+pub loader-load-returns-clause-fresh {𝓁} : loader-load-returns-clause-fresh-goal {𝓁}
+loader-load-returns-clause-fresh gen known =
+  let nr = known.new_root-root.ensures in
+  let got = nr.got known.in_ok-root.field-0 known.in_ok-root.is in
+  let fr = fresh_of (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-new_root-2.new) (gen.H-Hal.mem known.borrow-fill.new) known.args.frames.old
+      known.borrow-new_root.new known.borrow-fill-2.new known.in_ok-root.field-0 got.2 nr.range.0 nr.range.1
+      known.fill.ensures.local in
+  let de = known.destroy.ensures in
+  rw (de.memory)
+    (fresh_destroy (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-fill.new) known.args.frames.old known.borrow-fill-2.new
+      known.args.frames.new known.in_ok-root.field-0 fr.0 fr.1 de.freed de.pool.0 de.pool.1)
+
+-- System calls: each one is a step of the calling task's space.
+pub syscall-get_time-returns-clause-step {𝓁} : syscall-get_time-returns-clause-step-goal {𝓁}
+syscall-get_time-returns-clause-step gen known fr sp le =
+  step_user _ _ fr _ _ _ _ sp le (rw (known.time.ensures.value.0) at known.write_user.ensures.writes)
+
+pub syscall-trace-returns-clause-step {𝓁} : syscall-trace-returns-clause-step-goal {𝓁}
+syscall-trace-returns-clause-step gen known fr sp le =
+  elim known.match-request.branch [
+  | inl way ↦
+      elim way.match-user_pa.branch [
+      | inl w ↦ rw (w.read_u8.ensures.value.1, way.user_pa.ensures.memory.0) (step_refl _ fr _ _ sp le)
+      | inr w ↦ rw (w.end-h, way.user_pa.ensures.memory.0) (step_refl _ fr _ _ sp le) ]
+  | inr rest ↦
+      elim rest [
+      | inl way ↦ step_user _ _ fr _ _ _ _ sp le way.write_user.ensures.writes
+      | inr rest2 ↦
+          elim rest2 [
+          | inl way ↦ rw (way.end-h) (step_refl _ fr _ _ sp le)
+          | inr way ↦ rw (way.end-h) (step_refl _ fr _ _ sp le) ] ] ]
+
+pub syscall-dispatch-returns-clause-step {𝓁} : syscall-dispatch-returns-clause-step-goal {𝓁}
+syscall-dispatch-returns-clause-step gen known =
+  let sp = known.requires.0 in
+  let le = known.requires.1 in
+  elim known.match-id.branch [
+  | inl way ↦
+      elim way.after-if-a0-eq1.branch [
+      | inl w ↦ rw (w.print_user.ensures.memory.0, way.end-frames) (step_refl _ known.args.frames.old _ _ sp le)
+      | inr w ↦
+          elim w.not-then-a0-eq1.branch [
+          | inl v ↦ rw (v.end-h, way.end-frames) (step_refl _ known.args.frames.old _ _ sp le)
+          | inr v ↦ rw (v.print_user.ensures.memory.0, way.end-frames) (step_refl _ known.args.frames.old _ _ sp le) ] ]
+  | inr r1 ↦ elim r1 [
+  | inl way ↦ rw (way.end-frames) (way.get_time-result.ensures.step known.args.frames.old sp le)
+  | inr r2 ↦ elim r2 [
+  | inl way ↦ rw (way.end-frames) (way.trace-result.ensures.step known.args.frames.old sp le)
+  | inr r3 ↦ elim r3 [
+  | inl way ↦ way.mmap.ensures.local
+  | inr r4 ↦ elim r4 [
+  | inl way ↦ way.munmap.ensures.local
+  | inr r5 ↦ elim r5 [
+  | inl way ↦ way.sbrk-result.ensures.step
+  | inr way ↦ rw (way.end-h, way.end-frames) (step_refl _ known.args.frames.old _ _ sp le) ] ] ] ] ] ]
+
+-- The kernel's entry points keep the isolation invariant (specs/Isolation.antt).
+pub kernel-load_task-returns-else-load-clause-isolated {𝓁} : kernel-load_task-returns-else-load-clause-isolated-goal {𝓁}
+kernel-load_task-returns-else-load-clause-isolated gen known =
+  let le = known.load-image.ensures in
+  rw (known.end-k, known.send.ensures.value.0, known.send.ensures.value.1)
+    ( iso_fresh (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-load-2.new) known.args.k.old.frames known.borrow-load.new
+        known.args.k.old.kernel_root known.args.k.old.machine.ekernel known.args.k.old.sched.live known.args.k.old.tasks
+        known.requires.2 le.fresh
+    , le.lent )
+
+pub kernel-load_task-returns-clause-isolated {𝓁} : kernel-load_task-returns-clause-isolated-goal {𝓁}
+kernel-load_task-returns-clause-isolated gen known =
+  let le = known.load-image.ensures in
+  let img = known.in-Some.field-0 in
+  let ld = le.loaded img (grind (known.in-Some.is)) in
+  let i = known.args.i in
+  let live = known.args.k.old.sched.live in
+  let tasks = known.args.k.old.tasks in
+  let t : kernel-Task = record { root = img.root; trap_frame = img.trap_frame; heap_bottom = img.stack_top; brk = img.stack_top; calls = replicate 500 0 } in
+  let ad = iso_admit (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.borrow-load-2.new) known.args.k.old.frames known.borrow-load.new
+      known.args.k.old.kernel_root known.args.k.old.machine.ekernel i live tasks t known.requires.2 le.fresh (ld.0, ld.2, ld.3, ld.4) ld.1 in
+  let tc = known.trap_context-ctx.ensures.value in
+  let wr = iso_trap_write (gen.H-Hal.mem known.borrow-load-2.new) (gen.H-Hal.mem known.args.h.new) known.borrow-load.new
+      known.args.k.old.kernel_root known.args.k.old.machine.ekernel i (set live i true) (set tasks i t) t ad
+      (at_set_same live i true (grind (known.ranges.k-sched-live-length, known.requires.0)))
+      (at_set_same tasks i t (grind (known.ranges.k-tasks-length, known.requires.0)))
+      (λ a ne. tc.0 a (λ e. ne (grind (e)))) in
+  rw (known.end-k, known.admit.ensures.value.2) (wr, grind (tc.1, le.lent))
+
+pub kernel-trap-returns-clause-isolated {𝓁} : kernel-trap-returns-clause-isolated-goal {𝓁}
+kernel-trap-returns-clause-isolated gen known =
+  let at = known.requires.0 in
+  let iso = known.requires.1 in
+  let c = known.args.k.old.sched.current in
+  let kr = known.args.k.old.kernel_root in
+  let ek = known.args.k.old.machine.ekernel in
+  let live = known.args.k.old.sched.live in
+  let tasks = known.args.k.old.tasks in
+  let lc : Live live c = at.3 c at.0 (λ e. grind (e, at.1)) in
+  let mid : Isolated (gen.H-Hal.mem known.match-cause.h) known.match-cause.k-frames kr ek live known.match-cause.k-tasks
+      × (gen.H-Hal.lent known.match-cause.h ≡ gen.H-Hal.lent known.args.h.old)
+      × Same (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem known.match-cause.h) kr =
+    elim known.match-cause.branch [
+    | inl way ↦
+        let de = way.dispatch-outcome.ensures in
+        let nt = way.borrow-dispatch-in-UserEcall.new in
+        let st = iso_step (gen.H-Hal.mem known.args.h.old) (gen.H-Hal.mem way.borrow-dispatch-in-UserEcall-3.new)
+            known.args.k.old.frames way.borrow-dispatch.new kr ek c live tasks (set tasks c nt) way.element-k-tasks.value nt
+            (gen.H-Hal.lent known.args.h.old) iso lc way.element-k-tasks.is de.step
+            (at_set_same tasks c nt (grind (known.ranges.k-tasks-length, at.0))) de.task.0 de.task.1
+            (λ i ne. at_set_other tasks c i nt ne) in
+        rw (way.k-tasks-is, way.k-frames-is, way.h-is) (st.0, de.lent, st.1)
+    | inr r1 ↦ elim r1 [
+    | inl way ↦
+        rw (way.k-tasks-is, way.k-frames-is, way.h-is, way.arm_timer.ensures.value.0, way.arm_timer.ensures.value.1) (iso, refl, λ b. refl)
+    | inr r2 ↦ elim r2 [
+    | inl way ↦
+        rw (way.k-tasks-is, way.k-frames-is, way.h-is, way.send.ensures.value.0, way.send.ensures.value.1) (iso, refl, λ b. refl)
+    | inr r3 ↦ elim r3 [
+    | inl way ↦
+        rw (way.k-tasks-is, way.k-frames-is, way.h-is, way.send-in-IllegalInstruction.ensures.value.0,
+            way.send-in-IllegalInstruction.ensures.value.1) (iso, refl, λ b. refl)
+    | inr way ↦
+        rw (way.k-tasks-is, way.k-frames-is, way.h-is, way.send-in-Other.ensures.value.0, way.send-in-Other.ensures.value.1)
+          (iso, refl, λ b. refl) ] ] ] ] in
+  let fin : (gen.H-Hal.mem known.args.h.new ≡ gen.H-Hal.mem known.match-cause.h)
+      × (gen.H-Hal.lent known.args.h.new ≡ gen.H-Hal.lent known.match-cause.h) =
+    elim known.after-match-next.branch [
+    | inl way ↦ way.send-in-Shutdown.ensures.value
+    | inr way ↦ rw (way.end-h) (refl, refl) ] in
+  rw (known.end-k, known.switch-next.ensures.value.1.1, fin.0, fin.1) (mid.0, mid.1, refl, mid.2)
+
+pub kernel-trap-returns-clause-others {𝓁} : kernel-trap-returns-clause-others-goal {𝓁}
+kernel-trap-returns-clause-others gen known i u ne li ui =
+  let at = known.requires.0 in
+  let c = known.args.k.old.sched.current in
+  let tasks = known.args.k.old.tasks in
+  let mo = gen.H-Hal.mem known.args.h.old in
+  let mid : Untouched mo known.args.k.old.frames (gen.H-Hal.mem known.match-cause.h) u.root =
+    elim known.match-cause.branch [
+    | inl way ↦
+        let de = way.dispatch-outcome.ensures in
+        let nt = way.borrow-dispatch-in-UserEcall.new in
+        let st = iso_step mo (gen.H-Hal.mem way.borrow-dispatch-in-UserEcall-3.new)
+            known.args.k.old.frames way.borrow-dispatch.new known.args.k.old.kernel_root known.args.k.old.machine.ekernel c
+            known.args.k.old.sched.live tasks (set tasks c nt) way.element-k-tasks.value nt
+            (gen.H-Hal.lent known.args.h.old) known.requires.1 (at.3 c at.0 (λ e. grind (e, at.1))) way.element-k-tasks.is de.step
+            (at_set_same tasks c nt (grind (known.ranges.k-tasks-length, at.0))) de.task.0 de.task.1
+            (λ j nj. at_set_other tasks c j nt nj) in
+        rw (way.h-is) (st.2 i u ne li ui)
+    | inr r1 ↦ elim r1 [
+    | inl way ↦ rw (way.h-is, way.arm_timer.ensures.value.0) (λ b. refl, λ a _. refl)
+    | inr r2 ↦ elim r2 [
+    | inl way ↦ rw (way.h-is, way.send.ensures.value.0) (λ b. refl, λ a _. refl)
+    | inr r3 ↦ elim r3 [
+    | inl way ↦ rw (way.h-is, way.send-in-IllegalInstruction.ensures.value.0) (λ b. refl, λ a _. refl)
+    | inr way ↦ rw (way.h-is, way.send-in-Other.ensures.value.0) (λ b. refl, λ a _. refl) ] ] ] ] in
+  let fin : gen.H-Hal.mem known.args.h.new ≡ gen.H-Hal.mem known.match-cause.h =
+    elim known.after-match-next.branch [
+    | inl way ↦ way.send-in-Shutdown.ensures.value.0
+    | inr way ↦ rw (way.end-h) refl ] in
+  rw (fin) mid
+
+pub kernel-reap-returns-clause-isolated {𝓁} : kernel-reap-returns-clause-isolated-goal {𝓁}
+kernel-reap-returns-clause-isolated gen _ known =
+  let iso = known.requires.3 in
+  let re = known.reap.ensures.value in
+  elim known.after-match-reap.branch [
+  | inl way ↦
+      let g = way.in-Some.field-0 in
+      let rg : known.args.k.old.sched.reaping ≡ Some g = grind (re.1, way.in-Some.is) in
+      let r3 = re.0.3 in
+      let lives : known.borrow-reap.new.live ≡ set known.args.k.old.sched.live g false = rw (rg) at r3 in
+      let rq = known.requires.2 in
+      let ready : (g < 32) × _ × Live known.args.k.old.sched.live g = rw (rg) at rq in
+      let de = way.destroy.ensures in
+      rw (known.end-k, lives, way.k-tasks-is, way.k-frames-is, de.memory, de.lent)
+        ( iso_reap (gen.H-Hal.mem known.args.h.old) known.args.k.old.frames way.borrow-destroy.new known.args.k.old.kernel_root
+            known.args.k.old.machine.ekernel g known.args.k.old.sched.live known.args.k.old.tasks way.element-k-tasks.value
+            _ iso ready.2 way.element-k-tasks.is de.freed de.pool.0 de.pool.1
+        , refl, refl, λ b. refl )
+  | inr way ↦
+      let rn : known.args.k.old.sched.reaping ≡ None = grind (re.1, way.in-None.is) in
+      let r3 = re.0.3 in
+      let lives : known.borrow-reap.new.live ≡ known.args.k.old.sched.live = rw (rn) at r3 in
+      rw (known.end-k, lives, way.k-tasks-is, way.k-frames-is, way.end-h) (iso, refl, refl, λ b. refl) ]
