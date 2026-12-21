@@ -1,0 +1,7 @@
+/third_party/rattle
+/user.bazelrc
+/bazel-*
+/target/
+/MODULE.bazel.lock
+/os/src/gen/
+/tools/rt2rs/target/
