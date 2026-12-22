@@ -3,6 +3,8 @@
 
 use crate::trap::TrapContext;
 
+ghost { from native.List use get_elem? };
+
 /// The addresses the linker gives and the values the glue reads at boot.
 #[derive(Clone, Copy)]
 pub struct Machine {
@@ -20,16 +22,16 @@ pub struct Machine {
     pub kernel_stack_top: u64,
     /// The address of the glue's trap handler, which the trampoline jumps to.
     pub trap_handler: u64,
-    /// `sstatus` for entering user mode: the current value with SPP, SIE, FS and VS clear and SPIE
-    /// set.
+    /// `sstatus` for entering user mode: the current value with SPP, SIE, UBE, FS and VS clear and
+    /// SPIE set.
     pub user_sstatus: u64,
 }
 
 /// The platform. Its ghost member `mem` is the frames after the kernel image as the kernel sees
 /// them: the u64 at each 8-aligned physical address there; the contracts use no other address. Its
 /// ghost member `lent` is the frame whose TrapContext the glue has
-/// lent to `kernel::trap` as a `&mut TrapContext`, if any. Every method that reads or writes memory
-/// requires that it does not touch that frame, so the kernel never reaches through the HAL what the
+/// lent to `kernel::trap` as a `&mut TrapContext`, if any. Every method that takes a physical
+/// address requires that it does not touch that frame, so the kernel never reaches through the HAL what the
 /// borrow covers. These contracts are what the glue promises (TRUST.md A4).
 pub trait Hal {
     ghost mem: { Self → ℕ → ℕ };
@@ -71,13 +73,15 @@ pub trait Hal {
         requires { lent self.old ≢ Some ppn }
         ensures { mem self.new ≡ specs.paging.clear (mem self.old) ppn × lent self.new ≡ lent self.old };
     /// The TrapContext in the page at `pa`. While the result is borrowed, only that frame changes;
-    /// when the borrow ends, the page holds the result's kernel fields at their offsets.
+    /// when the borrow ends, the page holds the result's fields at their offsets (os/src/trap.S).
     fn trap_context(&mut self, pa: u64) -> &mut TrapContext
         requires { lent self.old ≢ Some (pa / 4096) }
         ensures {
             ((a : ℕ) → a / 4096 ≢ pa / 4096 → mem self.new a ≡ mem self.old a) × lent self.new ≡ lent self.old
             × mem self.new (pa + 256) ≡ result.new.sstatus × mem self.new (pa + 272) ≡ result.new.kernel_satp
             × mem self.new (pa + 280) ≡ result.new.kernel_sp × mem self.new (pa + 288) ≡ result.new.trap_handler
+            × mem self.new (pa + 264) ≡ result.new.sepc
+            × ((j : ℕ) → j < 32 → get_elem? result.new.x j ≡ Some (mem self.new (pa + 8 * j)))
         };
     /// The ELF images that the glue links into the kernel.
     fn app_count(&self) -> usize;
