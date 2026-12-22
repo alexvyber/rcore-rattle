@@ -1,0 +1,276 @@
+-- Tables and states that the model tells from the right ones. The proofs of the real tables only show
+-- that the model lets them pass; the lemmas here show that it does not let these pass, or that it
+-- computes something else than the theorem's conclusion for them. Each is about any `Setting`, so
+-- about every state that the theorem speaks of, under the condition that it names; proofs/Lib.antt
+-- applies them to the wrong tables, and to `sample`, a setting. A `Setting` is what the proof needs
+-- of the hart; that a state meets the theorem's own premise `Current` is not shown by an example.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, ltb, true, ℕ, ◌∷◌,
+    ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌||◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from native.List use get_elem?
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.kernel.types use trampoline-Instr, trampoline-Csr, Satp, Sstatus, Csrrw, Csrr, SfenceVma, Addi, Ld, Sd, Jr, Sret
+from Rattle.kernel.specs.Paging use translate, satp, pointer, leaf_pte
+from Rattle.kernel.specs.Cpu use Cpu, run, step, exec, reg, put, sret, returned, sie_set, satp_refused
+from Rattle.kernel.specs.Trampoline use
+    Setting, Plan, State, Val, Reg, Slot, Was, Plus, Even, InPhase, den, same, same_is, every, each, judge, judged, ends, got,
+    Holds, val, holds_reg, leaves, leaves_is, both, trampoline_at, context_at,
+    written, restoring, saving, calm, calm_is, Restored, Filed
+
+-- The whole table ends in a state with the property; or in none that has it, if it ends at all.
+abbrev pub Passes : (Setting → Cpu → Type 0) → Setting → Type 0
+Passes Goal e = (s : Cpu) × (run e.code (length e.table) e.start ≡ Some s) × Goal e s
+
+abbrev pub Fails : (Setting → Cpu → Type 0) → Setting → Type 0
+Fails Goal e = (s : Cpu) → run e.code (length e.table) e.start ≡ Some s → Goal e s → ⊥
+
+-- What the theorems conclude of the end of `__restore` and of `__alltraps`.
+abbrev pub Resumed : Setting → Cpu → Type 0
+Resumed e = Restored e.start e.f e.q
+
+abbrev pub Kept : ℕ → ℕ → Setting → Cpu → Type 0
+Kept ks kh e = Filed e.start e.f e.q ks kh
+
+abbrev pub stops : trampoline-Instr → Bool
+stops (Jr r) = true
+stops Sret = true
+stops _ = false
+
+-- One value of the state, symbolic and of the hart, that the last instruction leaves alone.
+pub record View : Type 0 where
+  pub named : State → Val
+  pub look : Setting → Cpu → ℕ
+  pub agrees : (e : Setting) (y : State) (s : Cpu) → Holds e y s → look e s ≡ val e (named y)
+  pub keeps : (e : Setting) (s : Cpu) → (look e (sret s) ≡ look e s) × ((a : ℕ) → look e (record s { pc = a }) ≡ look e s)
+
+abbrev pub register : (d : ℕ) → 0 < d → View
+register d pos = record {
+  named = λ y. y.x d; look = λ e s. s.x d; agrees = λ e y s hold. hold.2 d pos; keeps = λ e s. (refl, λ a. refl) }
+
+abbrev pub paged : (o : ℕ) → o < 4096 → View
+paged o lt = record {
+  named = λ y. y.page o; look = λ e s. s.mem (e.f * 4096 + o); agrees = λ e y s hold. hold.3 o lt; keeps = λ e s. (refl, λ a. refl) }
+
+abbrev pub vector : View
+vector = record {
+  named = λ y. y.stvec; look = λ e s. s.stvec; agrees = λ e y s hold. hold.8; keeps = λ e s. (refl, λ a. refl) }
+
+pub stopped : (c : trampoline-Instr) (w : View) (e : Setting) (s s' : Cpu) → stops c ≡ true → exec c s ≡ Some s' →
+    (w.look e s' ≡ w.look e s) × (s'.old ≡ s.old)
+stopped (Jr r) w e s s' h run =
+  let eq = got (record s { pc = reg s r - reg s r % 2 }) s' run in
+  (subst (λ z. w.look e z ≡ w.look e s) eq ((w.keeps e s).1 (reg s r - reg s r % 2)), subst (λ z. z.old ≡ s.old) eq refl)
+stopped Sret w e s s' h run =
+  let eq = got (sret s) s' run in
+  (subst (λ z. w.look e z ≡ w.look e s) eq (w.keeps e s).0, subst (λ z. z.old ≡ s.old) eq refl)
+stopped _ w e s s' h run = absurd (grind (h))
+
+-- The table ends with v in the place that w looks at.
+abbrev pub leaves_in : View → Val → State → trampoline-Instr → Bool
+leaves_in w v y c = every [ stops c, same (w.named y) v ]
+
+-- A register or slot that ends with v, where the theorem wants n and v is not n: a register not
+-- restored or not saved, two offsets swapped, a kernel field overwritten, stvec set wrong.
+pub wrong : (e : Setting) (w : View) (v : Val) (n : ℕ) (Goal : Setting → Cpu → Type 0) →
+    judge e.plan e.table (length e.table - 1) (leaves_in w v) ≡ Some true → 0 < length e.table →
+    ((s : Cpu) → Goal e s → w.look e s ≡ n) → val e v ≢ n → Fails Goal e
+wrong e w v n Goal h pos wants ne = λ s ran goal.
+  let d = ends e (leaves_in w v) h pos in
+  let ok = each _ d.4 in
+  let last = stopped d.1 w e d.2 s (ok 0 _ refl) (sym d.5 ∙ ran) in
+  ne (ap (val e) (sym (same_is (w.named d.0) v (ok 1 _ refl))) ∙ sym (w.agrees e d.0 d.2 d.3) ∙ sym last.0 ∙ wants s goal)
+
+-- No sfence.vma after the write of satp, and nothing that needs one: the old translations are still
+-- in play at the end.
+pub wrong_stale : (e : Setting) (Goal : Setting → Cpu → Type 0) →
+    judge e.plan e.table (length e.table - 1) (λ y c. every [ stops c, eqb y.phase 1 ]) ≡ Some true → 0 < length e.table →
+    ((s : Cpu) → Goal e s → s.old ≡ None) → Fails Goal e
+wrong_stale e Goal h pos wants = λ s ran goal.
+  let d = ends e _ h pos in
+  let ok = each _ d.4 in
+  let ph : d.0.phase ≡ 1 = grind (ok 1 _ refl) in
+  let i : InPhase e.start.satp e.q 1 d.2.satp d.2.old = subst (λ z. InPhase e.start.satp e.q z d.2.satp d.2.old) ph d.3.1 in
+  let last = stopped d.1 vector e d.2 s (ok 0 _ refl) (sym d.5 ∙ ran) in
+  absurd (grind (sym i.1 ∙ sym last.1 ∙ wants s goal))
+
+-- A load between the write of satp and the sfence.vma does not pass. It is instruction m, and k more follow.
+abbrev pub loads : trampoline-Instr → Bool
+loads (Ld d o r) = true
+loads _ = false
+
+pub load_stale : (c : trampoline-Instr) (s : Cpu) (v : ℕ) → loads c ≡ true → s.old ≡ Some v → exec c s ≡ None
+load_stale (Ld d o r) s v h old = rw (old) refl
+load_stale _ s v h old = absurd (grind (h))
+
+pub stuck_stale : (e : Setting) (m k : ℕ) → judge e.plan e.table m (λ y c. every [ loads c, eqb y.phase 1 ]) ≡ Some true →
+    m + suc k ≡ length e.table → run e.code (length e.table) e.start ≡ None
+stuck_stale e m k h len =
+  let d = judged e m _ h (omega (len)) in
+  let ok = each _ d.4 in
+  let ph : d.0.phase ≡ 1 = grind (ok 1 _ refl) in
+  let i : InPhase e.start.satp e.q 1 d.2.satp d.2.old = subst (λ z. InPhase e.start.satp e.q z d.2.satp d.2.old) ph d.3.1 in
+  ap (λ z. run e.code z e.start) (sym len) ∙ d.5 k ∙ rw (load_stale d.1 d.2 e.start.satp (ok 0 _ refl) i.1) refl
+
+-- The saved sstatus has SIE set: the step after its write does not pass.
+abbrev pub sets_status : State → trampoline-Instr → Bool
+sets_status y (Csrrw zero Sstatus r) = ltb 0 r && same (y.x r) (Slot 256)
+sets_status y _ = false
+
+pub set_status : (e : Setting) (c : trampoline-Instr) (y : State) (s : Cpu) → sets_status y c ≡ true → Holds e y s →
+    (s' : Cpu) × (exec c s ≡ Some s') × (s'.sstatus ≡ e.start.mem (e.f * 4096 + 256))
+set_status e (Csrrw zero Sstatus r) y s h hold =
+  let b = both (ltb 0 r) (same (y.x r) (Slot 256)) h in
+  ( put 0 s.sstatus (record s { sstatus = reg s r }), refl
+  , holds_reg e r y s b.0 hold ∙ ap (val e) (same_is (y.x r) (Slot 256) b.1) )
+set_status e _ y s h hold = absurd (grind (h))
+
+pub stuck_sie : (e : Setting) (m k : ℕ) → judge e.plan e.table m sets_status ≡ Some true →
+    m + suc (suc k) ≡ length e.table → e.start.mem (e.f * 4096 + 256) / 2 % 2 ≡ 1 →
+    run e.code (length e.table) e.start ≡ None
+stuck_sie e m k h len sie =
+  let d = judged e m sets_status h (omega (len)) in
+  let w = set_status e d.1 d.0 d.2 d.4 d.3 in
+  ap (λ z. run e.code z e.start) (sym len) ∙ d.5 (suc k)
+    ∙ rw (w.1) (let no : step e.code w.0 ≡ None = sie_set e.code w.0 (rw (w.2) sie) in rw (no) refl)
+
+-- SIE is set at the start: not even the first instruction passes.
+pub stuck_first : (code : ℕ → Option trampoline-Instr) (n : ℕ) (s : Cpu) → s.sstatus / 2 % 2 ≡ 1 → run code (suc n) s ≡ None
+stuck_first code n s sie = rw (sie_set code s sie) refl
+
+-- sret with v in sstatus: what the table leaves in sstatus, and the mode that it enters.
+pub left_with : (e : Setting) (v : Val) → judge e.plan e.table (length e.table - 1) (λ y c. every [ leaves c, same y.sstatus v ]) ≡ Some true →
+    0 < length e.table → (s : Cpu) → run e.code (length e.table) e.start ≡ Some s →
+    (s.sstatus ≡ returned (val e v)) × (s.user ≡ eqb (val e v / 256 % 2) 0)
+left_with e v h pos = λ s ran.
+  let d = ends e _ h pos in
+  let ok = each _ d.4 in
+  let eq = got (sret d.2) s (sym (d.5 ∙ ap (λ c. exec c d.2) (leaves_is d.1 (ok 0 _ refl))) ∙ ran) in
+  let st : d.2.sstatus ≡ val e v = d.3.6 ∙ ap (val e) (same_is d.0.sstatus v (ok 1 _ refl)) in
+  (sym (ap (λ z. z.sstatus) eq) ∙ ap returned st, sym (ap (λ z. z.user) eq) ∙ ap (λ n. eqb (n / 256 % 2) 0) st)
+
+-- The saved sstatus has SPP set: sret does not enter user mode.
+pub wrong_spp : (e : Setting) →
+    judge e.plan e.table (length e.table - 1) (λ y c. every [ leaves c, same y.sstatus (Slot 256) ]) ≡ Some true →
+    0 < length e.table → e.start.mem (e.f * 4096 + 256) / 256 % 2 ≡ 1 → Fails Resumed e
+wrong_spp e h pos spp = λ s ran goal.
+  let no : s.user ≡ false = (left_with e (Slot 256) h pos s ran).1 ∙ rw (spp) refl in
+  absurd (grind (sym no ∙ goal.4))
+
+-- sstatus is written from another place than the page's slot.
+pub wrong_status : (e : Setting) (v : Val) →
+    judge e.plan e.table (length e.table - 1) (λ y c. every [ leaves c, same y.sstatus v ]) ≡ Some true →
+    0 < length e.table → returned (val e v) ≢ returned (e.start.mem (e.f * 4096 + 256)) → Fails Resumed e
+wrong_status e v h pos ne = λ s ran goal. ne (sym (left_with e v h pos s ran).0 ∙ goal.8)
+
+-- satp is written while the writes to page tables may be unordered: the write does not pass.
+abbrev pub unordered : State → trampoline-Instr → Bool
+unordered y (Csrrw zero Satp r) = elim y.wrote [ | None ↦ true | Some b ↦ b ]
+unordered y _ = false
+
+pub satp_stops : (e : Setting) (y : State) (c : trampoline-Instr) (s : Cpu) → unordered y c ≡ true → Holds e y s →
+    e.start.wrote ≡ true → exec c s ≡ None
+satp_stops e y (Csrrw zero Satp r) s h hold first =
+  let yes : (w : Option Bool) → elim w [ | None ↦ true | Some b ↦ b ] ≡ true → written e w ≡ true = λ w.
+    elim w as (λ z. elim z [ | None ↦ true | Some b ↦ b ] ≡ true → written e z ≡ true) [ | None ↦ λ _. first | Some b ↦ λ i. i ] in
+  satp_refused 0 r s (inr (inr (hold.9 ∙ yes y.wrote h)))
+satp_stops e y _ s h hold first = absurd (grind (h))
+
+pub stuck_unordered : (e : Setting) (m k : ℕ) → judge e.plan e.table m unordered ≡ Some true → m + suc k ≡ length e.table →
+    e.start.wrote ≡ true → run e.code (length e.table) e.start ≡ None
+stuck_unordered e m k h len first =
+  let d = judged e m unordered h (omega (len)) in
+  ap (λ z. run e.code z e.start) (sym len) ∙ d.5 k ∙ rw (satp_stops e d.0 d.1 d.2 d.4 d.3 first) refl
+
+-- Wrong tables, made from a table: without its n-th instruction, or with another one there.
+
+abbrev pub without : ℕ → List trampoline-Instr → List trampoline-Instr
+without _ [] = []
+without zero (c ∷ rest) = rest
+without (suc n) (c ∷ rest) = c ∷ without n rest
+
+abbrev pub patch : ℕ → trampoline-Instr → List trampoline-Instr → List trampoline-Instr
+patch _ b [] = []
+patch zero b (c ∷ rest) = b ∷ rest
+patch (suc n) b (c ∷ rest) = c ∷ patch n b rest
+
+-- A plan that knows only the sstatus at the start to have SIE clear.
+abbrev pub entry_only : Val → Bool
+entry_only (Was Sstatus) = true
+entry_only _ = false
+
+-- One that takes a0 to have it clear too, as TRAP_CONTEXT_BASE does.
+abbrev pub calm_a0 : Val → Bool
+calm_a0 (Reg r) = eqb r 10
+calm_a0 v = calm v
+
+-- A hart in which every premise of a `Setting` holds. The kernel's page table is in frames 1 to 3 and the
+-- task's in frames 4 to 6; the trampoline's frame is 8, and the TrapContext page's is 9.
+
+abbrev pub sample_mem : (ℕ → ℕ) → ℕ → ℕ
+sample_mem page a = cond (eqb (a / 4096) 9) (page (a % 4096))
+  (cond (eqb a 8184) (pointer 2) (cond (eqb a 12280) (pointer 3) (cond (eqb a 16376) (leaf_pte 8 5)
+    (cond (eqb a 20472) (pointer 5) (cond (eqb a 24568) (pointer 6)
+      (cond (eqb a 28664) (leaf_pte 8 5) (cond (eqb a 28656) (leaf_pte 9 3) 0)))))))
+
+-- Its registers and the page's content: a0 to a2 are what `__restore` wants, the saved sstatus is st,
+-- the page holds the kernel's satp, and the other slots and registers all differ. stvec is not at the
+-- trampoline, and page tables may have been written.
+abbrev pub regs : ℕ → ℕ
+regs r = cond (eqb r 10) context_at (cond (eqb r 11) (satp 4) (cond (eqb r 12) trampoline_at r))
+
+abbrev pub page_of : ℕ → ℕ → ℕ
+page_of st o = cond (eqb o 256) st (cond (eqb o 272) (satp 1) (8 * o))
+
+abbrev pub sample_cpu : ℕ → ℕ → Cpu
+sample_cpu root st = record {
+  x = regs; pc = trampoline_at; mem = sample_mem (page_of st); satp = satp root; old = None; wrote = true; stvec = 4;
+  sscratch = context_at; sepc = 0; sstatus = 0; user = false }
+
+-- The kernel's trampoline page, the task's, and the task's TrapContext page.
+pub sample_maps : (page m : ℕ → ℕ) → ((a : ℕ) → a / 4096 ≢ 9 → m a ≡ sample_mem page a) →
+    (translate m 1 4503599627370495 ≡ Some (8, 5)) × (translate m 4 4503599627370495 ≡ Some (8, 5))
+    × (translate m 4 4503599627370494 ≡ Some (9, 3))
+sample_maps page m only =
+  let k2 : m 8184 ≡ 2049 = only 8184 omega in
+  let k1 : m 12280 ≡ 3073 = only 12280 omega in
+  let k0 : m 16376 ≡ 8395 = only 16376 omega in
+  let t2 : m 20472 ≡ 5121 = only 20472 omega in
+  let t1 : m 24568 ≡ 6145 = only 24568 omega in
+  let code : m 28664 ≡ 8395 = only 28664 omega in
+  let context : m 28656 ≡ 9415 = only 28656 omega in
+  (rw (k2, k1, k0) refl, rw (t2, t1, code) refl, rw (t2, t1, context) refl)
+
+pub sample_placed : (table : List trampoline-Instr) (n : ℕ) (c : trampoline-Instr) → get_elem? table n ≡ Some c →
+    get_elem? table ((8 * 4096 + (0 + 4 * n) - 32768) / 4) ≡ Some c
+sample_placed table n c here = let i : (8 * 4096 + (0 + 4 * n) - 32768) / 4 ≡ n = omega in rw (i) here
+
+-- `__restore` starts in the kernel's address space, with a plan that differs from `restoring` in `quiet` only.
+abbrev pub at_restore : (quiet : Val → Bool) (table : List trampoline-Instr) (st : ℕ) → 4 * length table ≤ 4096 →
+    ((v : Val) → quiet v ≡ true → den (sample_cpu 1 st) 9 v / 2 % 2 ≡ 0) → Setting
+at_restore quiet table st fits still = record {
+  plan = record restoring { quiet = quiet }; table = table; code = λ pa. get_elem? table ((pa - 32768) / 4);
+  start = sample_cpu 1 st; tp = 8; f = 9; p = 1; q = 4; h = 4; off = 0; small = (omega, omega, omega);
+  maps = sample_maps (page_of st); fits = omega (fits); placed = sample_placed table; enters = (refl, refl, refl, refl);
+  at_home = λ v old ph. ph; base_is = refl; target_is = refl; still = still }
+
+-- `__alltraps` starts in the task's.
+abbrev pub at_trap : (table : List trampoline-Instr) → 4 * length table ≤ 4096 → Setting
+at_trap table fits = record {
+  plan = saving; table = table; code = λ pa. get_elem? table ((pa - 32768) / 4);
+  start = sample_cpu 4 8589934624; tp = 8; f = 9; p = 4; q = 1; h = 4; off = 0; small = (omega, omega, omega);
+  maps = λ m only. let w = sample_maps (page_of 8589934624) m only in (w.1, w.0, w.2);
+  fits = omega (fits); placed = sample_placed table; enters = (refl, refl, refl, refl);
+  at_home = λ v old ph. ph; base_is = refl; target_is = refl;
+  still = λ v c. calm_is (sample_cpu 4 8589934624) 9 v c refl refl }
+
+pub only_entry : (s : Cpu) (f : ℕ) (v : Val) → entry_only v ≡ true → s.sstatus / 2 % 2 ≡ 0 → den s f v / 2 % 2 ≡ 0
+only_entry s f (Was Sstatus) h now = now
+only_entry s f _ h now = absurd (grind (h))
+
+pub calm_a0_is : (s : Cpu) (f : ℕ) (v : Val) → calm_a0 v ≡ true → s.sstatus / 2 % 2 ≡ 0 → s.mem (f * 4096 + 256) / 2 % 2 ≡ 0 →
+    s.x 10 ≡ context_at → den s f v / 2 % 2 ≡ 0
+calm_a0_is s f (Reg r) h now saved a0 = let e : r ≡ 10 = grind (h) in rw (e, a0) refl
+calm_a0_is s f v h now saved a0 = calm_is s f v h now saved

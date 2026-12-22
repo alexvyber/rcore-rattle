@@ -18,7 +18,8 @@ use kernel::trap::{Cause, TrapContext};
 use platform::Platform;
 
 global_asm!(include_str!("entry.S"));
-global_asm!(include_str!("trap.S"));
+// The trampoline, which tools/trampoline-asm prints from the tables in kernel/src/trampoline.rt.
+global_asm!(include_str!(env!("RCORE_TRAMPOLINE")));
 global_asm!(include_str!(env!("RCORE_LINK_APP")));
 
 /// The kernel object and the platform: one instance each, reached only from rust_main and
@@ -33,7 +34,19 @@ const STACK_PAINT: u64 = 0x5a5a_5a5a_5a5a_5a5a;
 /// Fields of sstatus and sie (RISC-V privileged specification, the sstatus and sie registers).
 const SSTATUS_SPIE: u64 = 1 << 5;
 const SSTATUS_UXL_64: u64 = 2 << 32;
+/// SIE, UBE, SPP, VS and FS.
+const SSTATUS_MUST_BE_0: u64 = 1 << 1 | 1 << 6 | 1 << 8 | 3 << 9 | 3 << 13;
 const SIE_STIE: u64 = 1 << 5;
+
+/// The sstatus that tasks run with, built from zero, so no bit comes from the firmware. UXL 2: user
+/// mode runs 64-bit. SPIE set, which sret copies into SIE (user mode takes S-mode interrupts either
+/// way). Every other writable bit clear: SPP, so sret enters user mode; SIE, so the rest of __restore
+/// runs with S-mode interrupts off; UBE, so user mode accesses data little-endian; FS and VS off,
+/// since the trap path saves no such registers, so a task that uses them gets an illegal instruction
+/// trap; SUM, MXR, SPELP and SDT.
+const USER_SSTATUS: u64 = SSTATUS_UXL_64 | SSTATUS_SPIE;
+// The premise of kernel::boot, specs.isolation.UserMode, which no proof checks here.
+const _: () = assert!(USER_SSTATUS & SSTATUS_MUST_BE_0 == 0 && USER_SSTATUS >> 32 & 3 == 2);
 
 unsafe extern "C" {
     safe static stext: u8;
@@ -52,7 +65,7 @@ unsafe extern "C" {
     fn __alltraps();
     fn __restore();
     fn __trampoline_end();
-    fn __kernel_trap();
+    fn __trap_entry();
 }
 
 fn addr(symbol: &u8) -> u64 {
@@ -137,25 +150,20 @@ extern "C" fn rust_main() -> ! {
         ekernel: addr(&ekernel),
         strampoline: addr(&strampoline),
         kernel_stack_top: addr(&boot_stack_top),
-        trap_handler: trap_handler as *const () as u64,
-        // Built from zero, so no bit comes from the firmware. UXL 2: user mode runs 64-bit. SPIE
-        // set, which sret copies into SIE (user mode takes S-mode interrupts either way). Every
-        // other writable bit clear: SPP, so sret enters user mode; SIE, so the rest of __restore
-        // runs with S-mode interrupts off; UBE, so user mode accesses data little-endian; FS and
-        // VS off, since the trap path saves no such registers, so a task that uses them gets an
-        // illegal instruction trap; SUM, MXR, SPELP and SDT.
-        user_sstatus: SSTATUS_UXL_64 | SSTATUS_SPIE,
+        trap_handler: code(__trap_entry),
+        user_sstatus: USER_SSTATUS,
     };
     let next = k::boot(kernel(), platform(), machine);
     let satp = k::kernel_satp(kernel());
     // SAFETY: satp is the kernel's address space (kernel_satp's contract), which maps the kernel
     // image and all frames to themselves (KernelMap, TRUST.md A2), so the code keeps running after
     // the switch. sie enables the timer interrupt alone, whatever the firmware left there; it takes
-    // effect only in user mode, since sstatus.SIE stays clear in S-mode. Reading satp back shows
+    // effect only in user mode, since sstatus.SIE stays clear in S-mode. The first sfence.vma orders
+    // boot's writes to the page tables before the hart reads them. Reading satp back shows
     // that the hart took Sv39: a mode it lacks leaves satp as it was (TRUST.md A10).
     let taken: u64;
     unsafe {
-        asm!("csrw satp, {}", "sfence.vma", in(reg) satp);
+        asm!("sfence.vma", "csrw satp, {}", "sfence.vma", in(reg) satp);
         asm!("csrr {}, satp", out(reg) taken, options(nomem, nostack));
         asm!("csrw sie, {}", in(reg) SIE_STIE);
     }
@@ -174,17 +182,14 @@ fn run(next: Next) -> ! {
     }
 }
 
-/// The trampoline jumps here on every trap from user mode, on a fresh kernel stack and in the
-/// kernel's address space. Until the first instruction below sets stvec, the function's prologue
-/// runs with stvec still at the trampoline; it only stores to the kernel stack, which the
-/// kernel's address space maps, so it raises no exception.
+/// The trampoline comes here through entry.S's __trap_entry on every trap from user mode, on a fresh
+/// kernel stack and in the kernel's address space, with stvec at __kernel_trap already.
 #[unsafe(no_mangle)]
 extern "C" fn trap_handler() -> ! {
     let scause: u64;
     let stval: u64;
-    // SAFETY: points traps from kernel mode at __kernel_trap and reads two CSRs.
+    // SAFETY: reads two CSRs.
     unsafe {
-        asm!("csrw stvec, {}", in(reg) __kernel_trap as *const () as usize);
         asm!("csrr {}, scause", out(reg) scause, options(nomem, nostack));
         asm!("csrr {}, stval", out(reg) stval, options(nomem, nostack));
     }
@@ -219,20 +224,19 @@ fn decode(scause: u64) -> Cause {
 /// registers from its TrapContext page and enters user mode.
 fn trap_return(satp: u64) -> ! {
     let restore = code(__restore) - code(__alltraps) + TRAMPOLINE;
-    // SAFETY: one block, so that no code runs between pointing stvec at the trampoline and leaving
-    // for it; __restore is mapped at the same address in the kernel's and every live task's
-    // address space, and the task that run resumes is live (Resumable; specs.isolation.Inv:
-    // KernelMap and Home, TRUST.md A2); fence.i makes the
-    // loaded user code visible to instruction fetch.
+    // SAFETY: __restore is mapped at the same address in the kernel's and every live task's address
+    // space, and the task that run resumes is live (Resumable; specs.isolation.Inv: KernelMap and
+    // Home, TRUST.md A2). a0 to a2 are what its theorem asks for (specs.trampoline.Enters).
+    // __restore points stvec at the trampoline itself. fence.i makes the loaded user code visible to
+    // instruction fetch.
     unsafe {
         asm!(
-            "csrw stvec, {trampoline}",
             "fence.i",
             "jr {restore}",
-            trampoline = in(reg) TRAMPOLINE as usize,
             restore = in(reg) restore as usize,
             in("a0") TRAP_CONTEXT_BASE as usize,
             in("a1") satp as usize,
+            in("a2") TRAMPOLINE as usize,
             options(noreturn)
         );
     }
