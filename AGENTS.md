@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本仓库是主人的个人实验：用 Rattle 验证 rCore ch4。下面的规则适用于在这里工作的所有代理和人。
+本仓库是主人的个人实验：用 Rattle 验证 rCore ch4，现在做到 ch5。下面的规则适用于在这里工作的所有代理和人。
 
 ## 工作原则（主人 2026-12-21 定）
 
@@ -10,9 +10,9 @@
 
 `.rt`（Rattle 的 Rust 方言加合约）是唯一源码。`kernel/` 是整个内核的 Rattle crate。`tools/rt2rs` 擦除合约和 ghost，生成部署用的 `.rs`；生成物放在 `target/gen`，不提交、不手改。跳板的汇编也是生成物：`tools/trampoline-asm` 由 `kernel/src/trampoline.rt` 的指令表打印，`scripts/check-trampoline.py` 把最终映像与表逐条核对。只有平台垫片 `os/src`（其余汇编、链接脚本、SBI 与 CSR 胶水、HAL 的实现、陷入路径）手写，它们属于 `TRUST.md` 的第四条，登记在那里的胶水登记表中，改动后交给独立审阅。
 
-内核模块分两种方言。`fmt`、`sched`、`frame`、`page_table`、`space` 用普通 Rattle，溢出和越界都是证明目标；其余模块在文件开头写 `#![dialect(Rust)]`，溢出和越界在运行时 panic，内存安全自动证明，它们同样可以带合约（`elf`、`loader`、`syscall`、`kernel` 都带）。生成的代码因此用 `-C overflow-checks=on` 编译。
+内核模块分两种方言。`fmt`、`sched`、`process`、`frame`、`page_table`、`space` 用普通 Rattle，溢出和越界都是证明目标；其余模块在文件开头写 `#![dialect(Rust)]`，溢出和越界在运行时 panic，内存安全自动证明，它们同样可以带合约（`elf`、`loader`、`syscall`、`kernel` 都带）。生成的代码因此用 `-C overflow-checks=on` 编译。
 
-规格只有一份：合约用到的 AnTT 定义写在 `kernel/specs/` 里（分页、帧分配器和 HAL 的内存模型在 `Paging.antt`，地址空间和用户内存的内容在 `Space.antt`，各任务之间的隔离不变式在 `Isolation.antt`，系统调用的返回值在 `Syscall.antt`，ELF 的字段在 `Elf.antt`，跳板用到的 CPU 模型在 `Cpu.antt`，跳板的定理在 `Trampoline.antt`，模型能识别的错误在 `Mistakes.antt`），引理也陈述在这同一组定义上。不另建可能与代码漂移的独立模型。页表的每一步是一次写入，它的引理在 `Paging.antt` 里，`proofs/Lib.antt` 只把引理套到代码上。
+规格只有一份：合约用到的 AnTT 定义写在 `kernel/specs/` 里（分页、帧分配器和 HAL 的内存模型在 `Paging.antt`，地址空间和用户内存的内容在 `Space.antt`，两个空间之间的复制在 `Copy.antt`，空闲帧和已映射页的计数在 `Count.antt`，`fork`、`exec`、`spawn` 的结果和失败原因在 `Perform.antt`，分配器的账目在 `Account.antt`，调度在 `Stride.antt`，进程树在 `Process.antt`，各任务之间的隔离不变式在 `Isolation.antt`，系统调用的返回值在 `Syscall.antt`，ELF 的字段在 `Elf.antt`，跳板用到的 CPU 模型在 `Cpu.antt`，跳板的定理在 `Trampoline.antt`，模型能识别的错误在 `Mistakes.antt`），引理也陈述在这同一组定义上。不另建可能与代码漂移的独立模型。页表的每一步是一次写入，它的引理在 `Paging.antt` 里，`proofs/Lib.antt` 只把引理套到代码上。
 
 ## 可信边界
 
@@ -31,6 +31,6 @@
 3. 把 `third_party/rattle` 链到 `DIR/upstream/rattle`，在 `user.bazelrc` 里写本机的 `--repository_cache`、`--repo_env=CC=...` 和并行度（这两个路径都在 `.gitignore` 里）。
 4. `bazel build //kernel` 验证内核，构建通过即证明通过；`.bazelrc` 固定了 `--define checked=take`，它只采信 Rattle 自己的逻辑和标准库的证明，内核的证明每次都检查。CI 的 `proof` 工作流在每个 PR 和 main 上做同样的事。`scripts/mutants.sh` 套用 `mutants/*.tsv` 里的每个反例，每个都必须验证失败，并且失败的目标里要有这一行写明的那个；`--shard I/N` 只跑其中一份。CI 的 `mutants` 工作流在 main 的每次 push 和手动触发时分片跑全表，再核对每条反例恰好被拒绝一次；它不在 PR 上跑，所以改动合约、证明或反例的 PR 要自己先跑一遍。
 5. `scripts/rt2rs-check.sh` 擦除、做往返检查并把内核 crate 编到 `riscv64gc-unknown-none-elf`。
-6. `scripts/run-qemu.sh WORKDIR` 按固定提交号取参考测例和检查器、离线构建测例（需要 `nightly-2024-05-02` 和 riscv 目标）、构建内核映像，在系统的 `qemu-system-riscv64 -machine virt -bios default` 上启动，再用检查器的 ch2b、ch3b、ch4b、ch4 模式核对串口输出。CI 的 `qemu` 工作流做同样的事。
+6. `scripts/run-qemu.sh WORKDIR` 按固定提交号取参考测例和检查器、离线构建测例（需要 `nightly-2024-05-02` 和 riscv 目标）、构建内核映像，在系统的 `qemu-system-riscv64 -machine virt -bios default` 上启动，再核对串口输出。检查器的 ch5b 和 ch5 用不同的初始进程，所以构建并启动两次，各用对应的模式。CI 的 `qemu` 工作流做同样的事。
 
 仓库将来公开：不放密钥、本机绝对路径、主机名或 IP、账号信息，也不提交社区构建的二进制。

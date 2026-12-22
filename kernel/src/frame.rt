@@ -6,6 +6,7 @@ use crate::hal::Hal;
 
 ghost { from Rattle.kernel.specs.Paging use taken, clear, Exhausted, SameTaken, Took, LentTaken };
 ghost { from Rattle.kernel.specs.Space use InPool };
+ghost { from Rattle.kernel.specs.Count use free };
 ghost { from native.List use get_elem? };
 
 /// The frames the allocator can track: 128 MiB of 4 KiB pages.
@@ -32,6 +33,9 @@ impl Frames {
     pub fn init(&mut self, first: u64, end: u64)
         ensures { (f : ℕ) → taken self.new f ≡ false }
         ensures pool { (f : ℕ) → InPool self.new f → first ≤ f × f < end }
+        ensures all {
+            first < end → first < 2 ^ 32 → end ≤ first + 32768 → self.new.base ≡ first × self.new.count ≡ end - first
+        }
     {
         if first < end && first <= u32::MAX as u64 {
             let count = if end - first < MAX_FRAMES { end - first } else { MAX_FRAMES };
@@ -67,6 +71,9 @@ impl Frames {
         ensures none {
             result ≡ None → Exhausted self.new × SameTaken self.old self.new × H-Hal.mem h.new ≡ H-Hal.mem h.old
         }
+        ensures fewer { (g : ℕ) → result ≡ Some g → free self.old ≡ free self.new + 1 }
+        ensures empty { result ≡ None → free self.old ≡ 0 × free self.new ≡ 0 }
+        ensures timer { H-Hal.timer h.new ≡ H-Hal.timer h.old }
     {
         let limit = self.limit();
         let mut i = self.hint;
@@ -97,6 +104,7 @@ impl Frames {
             × (H-Hal.mem h.new ≡ clear (H-Hal.mem h.old) result)
             × (self.new.base ≡ self.old.base) × (self.new.count ≡ self.old.count)
         }
+        ensures timer { H-Hal.timer h.new ≡ H-Hal.timer h.old }
     {
         self.used[i as usize] = true;
         self.hint = i + 1;
@@ -112,6 +120,7 @@ impl Frames {
             × ((f : ℕ) → f ≢ ppn → taken self.new f ≡ taken self.old f)
             × (self.new.base ≡ self.old.base) × (self.new.count ≡ self.old.count)
         }
+        ensures more { free self.new ≡ free self.old + 1 }
     {
         assert!(self.owns(ppn), "freeing a frame the allocator does not own");
         let i = ppn - self.base as u64;

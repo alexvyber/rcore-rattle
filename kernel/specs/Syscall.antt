@@ -1,16 +1,77 @@
 -- What each system call returns in a0, stated with the definitions of Space.antt. A call that
--- fails returns -1 as a register value, 2^64 - 1.
+-- fails returns -1 as a register value, 2^64 - 1, and says why (`MmapFails` and the others).
 
+from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    List, Some, ℕ, ◌*◌, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
-from native.List use get_elem?
-from Rattle.kernel.types use kernel-Task
-from Rattle.kernel.specs.Paging use Same, translate, byte, octet
+    None, Option, Some, ℕ, ◌*◌, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, bit_and, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Logic use inl, inr
+from Rattle.kernel.types use sched-Outcome, Resume, Weigh, process-Family, Zombie, frame-Frames, kernel-Task, syscall-Request, Fork, Exec, Spawn
+from Rattle.kernel.specs.Paging use Same, translate, byte, octet, octet_first, octet_next
 from Rattle.kernel.specs.Space use
-    UserChecked, UserByte, TimeVal, Fills, Clears, Outside, UserMapped, OnlyBytes
+    UserAt, UserChecked, TimeVal, Fills, Clears, Outside, UserMapped, UserByte, OnlyBytes, Intact, Wiped
+from Rattle.kernel.specs.Count use Short
+from Rattle.kernel.specs.Process use Child, Collected, Wanted
+from native.List use get_elem?
 
 abbrev pub Failed : ℕ → Type 0
 Failed r = r ≡ 18446744073709551615
+
+-- Why a call fails, said of the state in which it was made. If none of its reasons holds, it succeeds.
+-- The other way round, a call whose arguments are not valid fails: `Answer` lets none succeed. It says
+-- so of addresses too, since page numbers are read modulo 2^27: 2^39 would name page 0.
+
+-- [va, va + len) is not within user memory, the addresses below 2^38. An empty range at 2^38 and the
+-- range of all of user memory are refused as well.
+abbrev pub Past : ℕ → ℕ → Type 0
+Past va len = (2 ^ 38 ≤ va) ⊎ ((2 ^ 38 ≤ len) ⊎ (2 ^ 38 < va + len))
+
+-- A page of [s, e) is mapped; a page of it is not mapped for user mode.
+abbrev pub InUse : (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
+InUse m r s e = (v : ℕ) × (s ≤ v) × (v < e) × (translate m r v ≢ None)
+
+abbrev pub Closed : (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
+Closed m r s e = (v : ℕ) × (s ≤ v) × (v < e) × ((f p : ℕ) → translate m r v ≡ Some (f, p) → bit_and p 8 ≡ 0)
+
+-- User mode may not access a byte of [va, va + len) with need (R is 1, W is 2).
+abbrev pub Barred : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → Type 0
+Barred m r va len need = (x : ℕ) × (va ≤ x) × (x < va + len) × ((pa : ℕ) → UserAt m r x need pa → ⊥)
+
+-- A short range that is past user memory has a byte there, which user mode may not access.
+pub barred_past : (m : ℕ → ℕ) (r va len need : ℕ) → 1 ≤ len → len < 2 ^ 38 → Past va len ⊎ Barred m r va len need → Barred m r va len need
+barred_past m r va len need some short why = elim why [
+  | inr barred ↦ barred
+  | inl past ↦ elim past [
+    | inl high ↦ (va, omega, omega (some), λ pa at. absurd (omega (high, at.4)))
+    | inr rest ↦ elim rest [
+      | inl long ↦ absurd (omega (long, short))
+      | inr over ↦ (va + len - 1, omega (some), omega (some), λ pa at. absurd (omega (over, some, at.4))) ] ] ]
+
+-- write: the descriptor is not standard output, or the buffer is not the caller's to read. What a write
+-- prints, whether it succeeds or not, is not stated: the contracts say nothing of the console.
+abbrev pub WriteFails : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → Type 0
+WriteFails m r fd va len = (fd ≢ 1) ⊎ (Past va len ⊎ Barred m r va len 1)
+
+-- mmap: no permission asked for, or others than R, W and X; a start that is not a page's; a range past user
+-- memory; a page that is mapped already; or too few frames.
+abbrev pub MmapFails : (ℕ → ℕ) → frame-Frames → ℕ → ℕ → ℕ → ℕ → Type 0
+MmapFails m fr r va len prot =
+  (prot ≡ 0) ⊎ ((8 ≤ prot) ⊎ ((va % 4096 ≢ 0) ⊎ (Past va len
+  ⊎ (InUse m r (va / 4096) ((va + len + 4095) / 4096) ⊎ Short fr ((va + len + 4095) / 4096 - va / 4096)))))
+
+-- munmap needs no frame, since it frees a table that it empties.
+abbrev pub MunmapFails : (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
+MunmapFails m r va len =
+  (va % 4096 ≢ 0) ⊎ ((len % 4096 ≢ 0) ⊎ (Past va len ⊎ Closed m r (va / 4096) ((va + len) / 4096)))
+
+-- sbrk: the break would go below the heap's bottom; or it would go past user memory, over a page that is
+-- mapped already, or over more pages than there are frames for. The break is within [heap_bottom, 2^38]
+-- before the call (`Breaks`, Account.antt).
+abbrev pub SbrkFails : (ℕ → ℕ) → frame-Frames → kernel-Task → ℕ → Type 0
+SbrkFails m fr t a0 =
+  ((2 ^ 31 ≤ a0 % 2 ^ 32) × (t.brk < t.heap_bottom + (2 ^ 32 - a0 % 2 ^ 32)))
+  ⊎ ((a0 % 2 ^ 32 < 2 ^ 31) × ((2 ^ 38 < t.brk + a0 % 2 ^ 32)
+        ⊎ (InUse m t.root ((t.brk + 4095) / 4096) ((t.brk + a0 % 2 ^ 32 + 4095) / 4096)
+           ⊎ Short fr ((t.brk + a0 % 2 ^ 32 + 4095) / 4096 - (t.brk + 4095) / 4096))))
 
 -- sbrk's argument is an i32 in the low 32 bits of a0: the break moves up by it, or down by its
 -- magnitude.
@@ -19,49 +80,116 @@ Shifted old a0 new =
   ((a0 % 2 ^ 32 < 2 ^ 31) × (new ≡ old + a0 % 2 ^ 32))
   ⊎ ((2 ^ 31 ≤ a0 % 2 ^ 32) × (new + (2 ^ 32 - a0 % 2 ^ 32) ≡ old))
 
--- The heap's pages between the old and the new break are mapped readable and writable, or
--- unmapped, and no other page's translation changed.
+-- The heap's pages between the old and the new break are mapped readable and writable and hold zeros, or
+-- are unmapped, and no other page's translation changed.
 abbrev pub Moved : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → ℕ → Type 0
 Moved mo mn r old new =
   (old ≤ new →
      Fills mo mn r ((old + 4095) / 4096) ((new + 4095) / 4096) 11
-     × Outside mo mn r ((old + 4095) / 4096) ((new + 4095) / 4096))
+     × Outside mo mn r ((old + 4095) / 4096) ((new + 4095) / 4096)
+     × Wiped mn r ((old + 4095) / 4096) ((new + 4095) / 4096))
   × (new < old →
      Clears mn r ((new + 4095) / 4096) ((old + 4095) / 4096)
      × Outside mo mn r ((new + 4095) / 4096) ((old + 4095) / 4096))
 
-abbrev pub Sbrk : (ℕ → ℕ) → (ℕ → ℕ) → kernel-Task → kernel-Task → ℕ → ℕ → Type 0
-Sbrk mo mn t t' a0 r =
-  ((r ≡ t.brk) × Shifted t.brk a0 t'.brk × (t.heap_bottom ≤ t'.brk) × Moved mo mn t.root t.brk t'.brk)
-  ⊎ (Failed r × (t'.brk ≡ t.brk) × Same mo mn t.root)
+-- sbrk: nothing of the task changes but its break.
+abbrev pub Sbrk : (ℕ → ℕ) → frame-Frames → (ℕ → ℕ) → kernel-Task → kernel-Task → ℕ → ℕ → Type 0
+Sbrk mo fo mn t t' a0 r =
+  (t'.root ≡ t.root) × (t'.trap_frame ≡ t.trap_frame) × (t'.heap_bottom ≡ t.heap_bottom)
+  × (((r ≡ t.brk) × Shifted t.brk a0 t'.brk × (t.heap_bottom ≤ t'.brk) × (t'.brk ≤ 2 ^ 38) × Moved mo mn t.root t.brk t'.brk)
+     ⊎ (Failed r × (t'.brk ≡ t.brk) × Same mo mn t.root × SbrkFails mo fo t a0))
 
--- trace: request 0 reads the user byte at id, 1 writes the low byte of value there, 2 counts the calls
--- of system call id, this one included.
-abbrev pub Traced : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
-Traced mo mn r calls req id value res =
-  (req ≡ 0 → (UserChecked mo r id 1 1 × UserByte mo r id res) ⊎ Failed res)
-  × (req ≡ 1 → ((res ≡ 0) × UserChecked mo r id 1 2 × UserByte mn r id (value % 256)) ⊎ Failed res)
-  × (req ≡ 2 → ((id < 500) × (get_elem? calls id ≡ Some res)) ⊎ ((500 ≤ id) × Failed res))
-  × (2 < req → Failed res)
+-- The calls that `reap` answers: fork, exec and spawn.
+abbrev pub Later : ℕ → Type 0
+Later id = (id ≡ 220) ⊎ ((id ≡ 221) ⊎ (id ≡ 400))
+
+-- waitpid on behalf of the process in entry me: `want` is a pid, or -1 for any child, and the exit code goes
+-- to the user address `at` as four bytes. The four outcomes:
+--   no such child: -1;
+--   there is one, but none has exited: -2, and the caller tries again;
+--   one has exited: its code is written, then its entry is free, and its pid is returned;
+--   one has exited, but `at` is not the caller's to write: -1, and it stays to be waited for.
+-- The code is written first and the entry freed after, so no exit code is lost. The reference kernel frees
+-- the entry first, and panics on such an address.
+abbrev pub WaitsFor : ℕ → ℕ → Type 0
+WaitsFor want p = (want ≡ 18446744073709551615) ⊎ ((want ≢ 18446744073709551615) × (p ≡ want))
+
+abbrev pub Waits : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → process-Family → process-Family → ℕ → ℕ → ℕ → ℕ → Type 0
+Waits mo mn root old new me want at r =
+  (Failed r × (mn ≡ mo) × (new ≡ old) × ((j p : ℕ) → Child old me j p → WaitsFor want p → ⊥))
+  ⊎ (((r ≡ 18446744073709551614) × (mn ≡ mo) × (new ≡ old) × ((j : ℕ) × (p : ℕ) × Child old me j p × WaitsFor want p)
+        × ((j p : ℕ) → Child old me j p → WaitsFor want p → get_elem? old.life j ≢ Some Zombie))
+  ⊎ ((j : ℕ) × (p : ℕ) × (c : ℕ) × Child old me j p × WaitsFor want p × (get_elem? old.life j ≡ Some Zombie) × (get_elem? old.code j ≡ Some c)
+        × OnlyBytes mo mn root at 4
+        × (((r ≡ p) × Collected old new j × ((k : ℕ) → k < 4 → UserByte mn root (at + k) (octet c k)) × UserChecked mo root at 4 2)
+           ⊎ (Failed r × (new ≡ old) × Barred mo root at 4 2))))
+
+-- How `waitpid` hands `want` to the search for a child (process::look).
+pub waits_for : (o : Option ℕ) (want p : ℕ) → ((want ≡ 18446744073709551615) × (o ≡ None)) ⊎ ((want ≢ 18446744073709551615) × (o ≡ Some want)) →
+    (Wanted o p → WaitsFor want p) × (WaitsFor want p → Wanted o p)
+waits_for o want p way = elim way [
+  | inl any ↦ rw (any.1) (λ _. inl any.0, λ _. tt)
+  | inr one ↦ rw (one.1) (λ e. inr (one.0, e), λ w. elim w [ | inl a ↦ absurd (one.0 a) | inr b ↦ b.1 ]) ]
+
+-- The four bytes of an exit code, as waitpid shifts them out.
+pub code_bytes : (c : ℕ) → (octet c 0 ≡ c % 2 ^ 8) × (octet c 1 ≡ c / 2 ^ 8 % 2 ^ 8) × (octet c 2 ≡ c / 2 ^ 16 % 2 ^ 8) × (octet c 3 ≡ c / 2 ^ 24 % 2 ^ 8)
+code_bytes c =
+  let e2 : c / 2 ^ 8 / 2 ^ 8 ≡ c / 2 ^ 16 = omega in
+  let e3 : c / 2 ^ 16 / 2 ^ 8 ≡ c / 2 ^ 24 = omega in
+  let two : octet c 2 ≡ octet (c / 2 ^ 16) 0 = grind (octet_next c 1, octet_next (c / 2 ^ 8) 0, e2) in
+  let three : octet c 3 ≡ octet (c / 2 ^ 24) 0 = grind (octet_next c 2, octet_next (c / 2 ^ 8) 1, octet_next (c / 2 ^ 8 / 2 ^ 8) 0, e2, e3) in
+  ( grind (octet_first c), grind (octet_next c 0, octet_first (c / 2 ^ 8)), grind (two, octet_first (c / 2 ^ 16))
+  , grind (three, octet_first (c / 2 ^ 24)) )
+
+pub below_four : (P : ℕ → Type 0) → P 0 → P 1 → P 2 → P 3 → (k : ℕ) → k < 4 → P k
+below_four P a b c d zero lt = a
+below_four P a b c d (suc zero) lt = b
+below_four P a b c d (suc (suc zero)) lt = c
+below_four P a b c d (suc (suc (suc zero))) lt = d
+below_four P a b c d (suc (suc (suc (suc k)))) lt = absurd (omega (lt))
+
+-- The calls that change neither memory nor the caller's task nor the allocator: all but get_time, sbrk,
+-- munmap, mmap and waitpid. So what `reap` finds for a fork, exec or spawn is what the caller left.
+abbrev pub Quiet : ℕ → Type 0
+Quiet id = (id ≢ 169) × (id ≢ 214) × (id ≢ 215) × (id ≢ 222) × (id ≢ 260)
+
+-- What the scheduler is asked to do after system call id with argument a0, for all but exit and yield:
+-- set_priority gives the caller its new priority, if that is valid, and the caller runs on in any case.
+abbrev pub Goes : ℕ → ℕ → sched-Outcome → Type 0
+Goes id a0 o =
+  (id ≡ 140 → 2 ≤ a0 → a0 < 2 ^ 63 → o ≡ Weigh a0)
+  × ((id ≢ 140) ⊎ ((a0 < 2) ⊎ (2 ^ 63 ≤ a0)) → o ≡ Resume)
+
+-- What a system call asks of `reap`: fork, exec and spawn leave their request, the others none.
+abbrev pub Asked : ℕ → syscall-Request → syscall-Request → Type 0
+Asked id old new =
+  (id ≡ 220 → new ≡ Fork) × (id ≡ 221 → new ≡ Exec) × (id ≡ 400 → new ≡ Spawn)
+  × ((Later id → ⊥) → new ≡ old)
 
 -- The value r that system call id leaves in a0, given its arguments a0, a1, a2. The task is t
--- before the call and t' after it; the clock is the `time` CSR as the call starts.
-abbrev pub Answer : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → kernel-Task → kernel-Task → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
-Answer mo mn clock t t' id a0 a1 a2 r =
-  (id ≡ 64 → ((a0 ≡ 1) × (r ≡ a2) × UserChecked mo t.root a1 a2 1) ⊎ Failed r)
-  × (id ≡ 169 → ((r ≡ 0) × TimeVal mn t.root a0 (clock / 10)) ⊎ Failed r)
+-- before the call and t' after it, fo is the allocator before it, and its process has the pid `pid`; the clock is the `time` CSR as the
+-- call starts. It is not one of `Later`.
+abbrev pub Answer : (ℕ → ℕ) → frame-Frames → (ℕ → ℕ) → ℕ → ℕ → kernel-Task → kernel-Task → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Answer mo fo mn clock pid t t' id a0 a1 a2 r =
+  (id ≡ 64 → ((a0 ≡ 1) × (r ≡ a2) × UserChecked mo t.root a1 a2 1) ⊎ (Failed r × WriteFails mo t.root a0 a1 a2))
+  × (id ≡ 169 → ((r ≡ 0) × TimeVal mn t.root a0 (clock / 10) × UserChecked mo t.root a0 16 2) ⊎ (Failed r × Barred mo t.root a0 16 2))
   × (id ≡ 169 → OnlyBytes mo mn t.root a0 16)
-  × (id ≡ 410 → Traced mo mn t.root t'.calls a0 a1 a2 r)
   × (id ≡ 222 →
        ((r ≡ 0) × Fills mo mn t.root (a0 / 4096) ((a0 + a1 + 4095) / 4096) (a2 + 8)
-          × Outside mo mn t.root (a0 / 4096) ((a0 + a1 + 4095) / 4096))
-       ⊎ (Failed r × Same mo mn t.root))
+          × Outside mo mn t.root (a0 / 4096) ((a0 + a1 + 4095) / 4096)
+          × (a0 % 4096 ≡ 0) × (a0 < 2 ^ 38) × (a0 + a1 ≤ 2 ^ 38) × (1 ≤ a2) × (a2 < 8) × Wiped mn t.root (a0 / 4096) ((a0 + a1 + 4095) / 4096))
+       ⊎ (Failed r × Same mo mn t.root × MmapFails mo fo t.root a0 a1 a2))
   × (id ≡ 215 →
        ((r ≡ 0) × Clears mn t.root (a0 / 4096) ((a0 + a1) / 4096)
-          × Outside mo mn t.root (a0 / 4096) ((a0 + a1) / 4096) × UserMapped mo t.root (a0 / 4096) ((a0 + a1) / 4096))
-       ⊎ (Failed r × Same mo mn t.root))
-  × (id ≡ 214 → Sbrk mo mn t t' a0 r)
-  × (id ≢ 64 → id ≢ 169 → id ≢ 410 → id ≢ 222 → id ≢ 215 → id ≢ 214 → Failed r)
+          × Outside mo mn t.root (a0 / 4096) ((a0 + a1) / 4096) × UserMapped mo t.root (a0 / 4096) ((a0 + a1) / 4096)
+          × (a0 % 4096 ≡ 0) × (a1 % 4096 ≡ 0) × (a0 < 2 ^ 38) × (a0 + a1 ≤ 2 ^ 38))
+       ⊎ (Failed r × Same mo mn t.root × MunmapFails mo t.root a0 a1))
+  × (id ≡ 214 → Sbrk mo fo mn t t' a0 r)
+  -- The three that change the caller's address space change no byte that stays mapped, even if they fail.
+  × ((id ≡ 222) ⊎ ((id ≡ 215) ⊎ (id ≡ 214)) → Intact mo mn t.root)
+  × (id ≡ 172 → r ≡ pid)
+  × (id ≡ 140 → ((2 ≤ a0) × (a0 < 2 ^ 63) × (r ≡ a0)) ⊎ (((a0 < 2) ⊎ (2 ^ 63 ≤ a0)) × Failed r))
+  × (id ≢ 64 → id ≢ 169 → id ≢ 222 → id ≢ 215 → id ≢ 214 → id ≢ 172 → id ≢ 140 → id ≢ 260 → Failed r)
 
 -- The checkpoint of a TimeVal written across a page boundary: from page offset 4090, the first six
 -- bytes of the seconds go to the frame of the first page, the other two and the eight bytes of the
