@@ -4,6 +4,7 @@ name: qemu
 # reference checker (scripts/run-qemu.sh). Then compare the image's trampoline with the proved
 # tables (scripts/check-trampoline.py). The proof workflow checks the Rattle proofs.
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]

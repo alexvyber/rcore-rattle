@@ -3,6 +3,7 @@ name: proof
 # Check the kernel's proofs: the build passes only if every contract is proved. .bazelrc takes the
 # proofs of Rattle's own logic and library from the release (TRUST.md, T6); the kernel's are checked here.
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]

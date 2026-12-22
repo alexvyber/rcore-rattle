@@ -2,6 +2,7 @@ name: budget
 
 # The scale budget (budget.toml). scripts/budget.py does the counting and fails over a cap.
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
