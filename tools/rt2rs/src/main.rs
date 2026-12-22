@@ -1,3 +1,6 @@
+//! Local extension of mingyang91/rcore-rattle tools/rt2rs, commit fca6f0ae1e8da1be8d9a1dda4a8ce482e8ea8ee7.
+//! Additional command: rt2rs translate IN.rt OUT.rs (Rust 2024 with rt2rs-compat).
+//! See README.md for the distinction between translation and token erasure.
 //! rt2rs: erases Rattle's contracts and ghost code from a `.rt` file, leaving Rust.
 //!
 //! Usage:
@@ -23,7 +26,14 @@
 //! - models: an `impl Model for T { .. }` (with generics too) and a `use` of `..::marker::Model;`;
 //! - `Drop` in a `#[derive(..)]`, with one comma beside it, or the whole attribute if it derives
 //!   only `Drop`: Rust types may be dropped without it.
+//!
 //! Any other use of `ghost` is refused, as is an annotation that does not have one of these forms.
+
+mod portable;
+mod profile;
+#[cfg(test)]
+mod profile_tests;
+mod rules;
 
 use std::process::ExitCode;
 
@@ -32,7 +42,7 @@ enum Kind {
     Ident,
     Literal,
     Punct,
-    /// A character outside Rust's syntax, as in the AnTT text of a contract.
+    /// A character outside Rust's syntax, as in the proposition of a contract.
     Other,
 }
 
@@ -44,7 +54,14 @@ struct Token {
     end: usize,
 }
 
-const RATTLE_ATTRIBUTES: [&str; 6] = ["dialect", "targets", "total", "never_panics", "partial", "unconfined"];
+const RATTLE_ATTRIBUTES: [&str; 6] = [
+    "dialect",
+    "targets",
+    "total",
+    "never_panics",
+    "partial",
+    "unconfined",
+];
 const CLAUSES: [&str; 4] = ["requires", "ensures", "total_if", "panics_only_if"];
 
 fn is_ident_start(c: char) -> bool {
@@ -53,6 +70,26 @@ fn is_ident_start(c: char) -> bool {
 
 fn is_ident_char(c: char) -> bool {
     c == '_' || c.is_ascii_alphanumeric()
+}
+
+// A raw string may contain quotes, contract keywords and arbitrary braces.
+fn raw_literal(text: &str) -> Result<Option<usize>, String> {
+    let Some(after_r) = text
+        .strip_prefix("br")
+        .or_else(|| text.strip_prefix("cr"))
+        .or_else(|| text.strip_prefix('r'))
+    else {
+        return Ok(None);
+    };
+    let hashes = after_r.bytes().take_while(|&b| b == b'#').count();
+    let Some(body) = after_r[hashes..].strip_prefix('"') else {
+        return Ok(None);
+    };
+    let end = format!("{}{}", '"', &after_r[..hashes]);
+    let Some(at) = body.find(&end) else {
+        return Err("unterminated raw string".into());
+    };
+    Ok(Some(text.len() - body.len() + at + end.len()))
 }
 
 /// Splits Rust source into tokens. Comments and whitespace are skipped; every punctuation
@@ -65,7 +102,18 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
     while i < chars.len() {
         let (start, c) = chars[i];
         let next = chars.get(i + 1).map(|&(_, c)| c);
-        if c.is_whitespace() {
+        if matches!(c, 'r' | 'c' | 'b')
+            && let Some(n) = raw_literal(&source[start..])?
+        {
+            let end = start + n;
+            tokens.push(Token {
+                kind: Kind::Literal,
+                text: source[start..end].to_string(),
+                start,
+                end,
+            });
+            i += source[start..end].chars().count();
+        } else if c.is_whitespace() {
             i += 1;
         } else if c == '/' && next == Some('/') {
             while i < chars.len() && chars[i].1 != '\n' {
@@ -99,7 +147,12 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 return Err(format!("unterminated string at byte {start}"));
             }
             i += 1;
-            tokens.push(Token { kind: Kind::Literal, text: source[start..end_of(i)].to_string(), start, end: end_of(i) });
+            tokens.push(Token {
+                kind: Kind::Literal,
+                text: source[start..end_of(i)].to_string(),
+                start,
+                end: end_of(i),
+            });
         } else if c == '\'' || (c == 'b' && next == Some('\'')) {
             // A character literal, or a lifetime if no closing quote follows the first character.
             let body = i + if c == 'b' { 2 } else { 1 };
@@ -112,32 +165,66 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             }
             if chars.get(close).map(|p| p.1) == Some('\'') {
                 i = close + 1;
-                tokens.push(Token { kind: Kind::Literal, text: source[start..end_of(i)].to_string(), start, end: end_of(i) });
+                tokens.push(Token {
+                    kind: Kind::Literal,
+                    text: source[start..end_of(i)].to_string(),
+                    start,
+                    end: end_of(i),
+                });
             } else {
                 i += 1;
-                tokens.push(Token { kind: Kind::Punct, text: "'".to_string(), start, end: end_of(i) });
+                tokens.push(Token {
+                    kind: Kind::Punct,
+                    text: "'".to_string(),
+                    start,
+                    end: end_of(i),
+                });
             }
         } else if c.is_ascii_digit() {
-            while i < chars.len() && (is_ident_char(chars[i].1) || chars[i].1 == '.' && chars.get(i + 1).is_some_and(|p| p.1.is_ascii_digit())) {
+            while i < chars.len()
+                && (is_ident_char(chars[i].1)
+                    || chars[i].1 == '.' && chars.get(i + 1).is_some_and(|p| p.1.is_ascii_digit()))
+            {
                 i += 1;
             }
-            tokens.push(Token { kind: Kind::Literal, text: source[start..end_of(i)].to_string(), start, end: end_of(i) });
+            tokens.push(Token {
+                kind: Kind::Literal,
+                text: source[start..end_of(i)].to_string(),
+                start,
+                end: end_of(i),
+            });
         } else if is_ident_start(c) {
             while i < chars.len() && is_ident_char(chars[i].1) {
                 i += 1;
             }
-            tokens.push(Token { kind: Kind::Ident, text: source[start..end_of(i)].to_string(), start, end: end_of(i) });
+            tokens.push(Token {
+                kind: Kind::Ident,
+                text: source[start..end_of(i)].to_string(),
+                start,
+                end: end_of(i),
+            });
         } else {
             i += 1;
-            let kind = if c.is_ascii() { Kind::Punct } else { Kind::Other };
-            tokens.push(Token { kind, text: c.to_string(), start, end: end_of(i) });
+            let kind = if c.is_ascii() {
+                Kind::Punct
+            } else {
+                Kind::Other
+            };
+            tokens.push(Token {
+                kind,
+                text: c.to_string(),
+                start,
+                end: end_of(i),
+            });
         }
     }
     Ok(tokens)
 }
 
 fn is(tokens: &[Token], at: usize, kind: Kind, text: &str) -> bool {
-    tokens.get(at).is_some_and(|t| t.kind == kind && t.text == text)
+    tokens
+        .get(at)
+        .is_some_and(|t| t.kind == kind && t.text == text)
 }
 
 fn punct(tokens: &[Token], at: usize, text: &str) -> bool {
@@ -146,11 +233,21 @@ fn punct(tokens: &[Token], at: usize, text: &str) -> bool {
 
 /// The index just past the group that opens at `open` with `(`, `[` or `{`.
 fn group_end(tokens: &[Token], open: usize) -> Result<usize, String> {
-    let (left, right) = match tokens[open].text.as_str() {
+    let (left, right) = match tokens
+        .get(open)
+        .ok_or("missing opening bracket")?
+        .text
+        .as_str()
+    {
         "(" => ("(", ")"),
         "[" => ("[", "]"),
         "{" => ("{", "}"),
-        other => return Err(format!("expected a bracket at byte {}, found `{other}`", tokens[open].start)),
+        other => {
+            return Err(format!(
+                "expected a bracket at byte {}, found `{other}`",
+                tokens[open].start
+            ));
+        }
     };
     let mut depth = 0;
     for (at, token) in tokens.iter().enumerate().skip(open) {
@@ -163,7 +260,10 @@ fn group_end(tokens: &[Token], open: usize) -> Result<usize, String> {
             }
         }
     }
-    Err(format!("unbalanced `{left}` at byte {}", tokens[open].start))
+    Err(format!(
+        "unbalanced `{left}` at byte {}",
+        tokens[open].start
+    ))
 }
 
 /// The annotations of a file, as ranges of token indices `[first, past)`, in order.
@@ -173,23 +273,53 @@ fn annotations(tokens: &[Token]) -> Result<Vec<(usize, usize)>, String> {
     while at < tokens.len() {
         let token = &tokens[at];
         let span = if punct(tokens, at, "#") {
-            let open = if punct(tokens, at + 1, "!") { at + 2 } else { at + 1 };
-            let named = tokens.get(open + 1).filter(|t| t.kind == Kind::Ident).map(|t| t.text.as_str());
-            if punct(tokens, open, "[") && named.is_some_and(|name| RATTLE_ATTRIBUTES.contains(&name)) {
+            let open = if punct(tokens, at + 1, "!") {
+                at + 2
+            } else {
+                at + 1
+            };
+            let named = tokens
+                .get(open + 1)
+                .filter(|t| t.kind == Kind::Ident)
+                .map(|t| t.text.as_str());
+            if punct(tokens, open, "[")
+                && named.is_some_and(|name| RATTLE_ATTRIBUTES.contains(&name))
+            {
                 Some((at, group_end(tokens, open)?))
             } else {
                 None
             }
         } else if token.kind == Kind::Ident && CLAUSES.contains(&token.text.as_str()) {
-            let open = if tokens.get(at + 1).is_some_and(|t| t.kind == Kind::Ident) { at + 2 } else { at + 1 };
+            let open = if tokens.get(at + 1).is_some_and(|t| t.kind == Kind::Ident) {
+                at + 2
+            } else {
+                at + 1
+            };
             if !punct(tokens, open, "{") {
-                return Err(format!("`{}` at byte {} has no braced proposition", token.text, token.start));
+                // A clause keyword can also be a parameter or tuple binding.
+                if matches!(
+                    tokens.get(at + 1).map(|t| t.text.as_str()),
+                    Some(":" | "," | ")" | "]")
+                ) {
+                    at += 1;
+                    continue;
+                }
+                return Err(format!(
+                    "`{}` at byte {} has no braced proposition",
+                    token.text, token.start
+                ));
             }
             Some((at, group_end(tokens, open)?))
         } else if is(tokens, at, Kind::Ident, "prove") && punct(tokens, at + 1, "!") {
+            if at + 2 == tokens.len() {
+                return Err(format!("incomplete prove! at byte {}", token.start));
+            }
             let past = group_end(tokens, at + 2)?;
             if !punct(tokens, past, ";") {
-                return Err(format!("`prove!` at byte {} does not end with `;`", token.start));
+                return Err(format!(
+                    "`prove!` at byte {} does not end with `;`",
+                    token.start
+                ));
             }
             Some((at, past + 1))
         } else if is(tokens, at, Kind::Ident, "ghost") {
@@ -198,7 +328,11 @@ fn annotations(tokens: &[Token]) -> Result<Vec<(usize, usize)>, String> {
             model_impl(tokens, at)?
         } else if is(tokens, at, Kind::Ident, "use") {
             model_use(tokens, at)
-        } else if is(tokens, at, Kind::Ident, "derive") && punct(tokens, at + 1, "(") && at >= 2 && punct(tokens, at - 1, "[") {
+        } else if is(tokens, at, Kind::Ident, "derive")
+            && punct(tokens, at + 1, "(")
+            && at >= 2
+            && punct(tokens, at - 1, "[")
+        {
             derive_drop(tokens, at)?
         } else {
             None
@@ -216,17 +350,40 @@ fn annotations(tokens: &[Token]) -> Result<Vec<(usize, usize)>, String> {
 
 /// The ghost item that starts at `at`, with a `pub` before it.
 fn ghost(tokens: &[Token], at: usize) -> Result<(usize, usize), String> {
-    let first = if at > 0 && is(tokens, at - 1, Kind::Ident, "pub") { at - 1 } else { at };
+    let first = if at >= 4
+        && is(tokens, at - 4, Kind::Ident, "pub")
+        && punct(tokens, at - 3, "(")
+        && punct(tokens, at - 1, ")")
+    {
+        at - 4
+    } else if at > 0 && is(tokens, at - 1, Kind::Ident, "pub") {
+        at - 1
+    } else {
+        at
+    };
     let byte = tokens[at].start;
     // `ghost { .. };`
     if punct(tokens, at + 1, "{") {
         let past = group_end(tokens, at + 1)?;
-        return if punct(tokens, past, ";") { Ok((first, past + 1)) } else { Err(format!("ghost block at byte {byte} does not end with `;`")) };
+        return if punct(tokens, past, ";") {
+            Ok((first, past + 1))
+        } else {
+            Err(format!("ghost block at byte {byte} does not end with `;`"))
+        };
     }
     // `ghost NAME: { .. },`, `ghost NAME: { .. };` and `ghost NAME = { .. };`
     let named = tokens.get(at + 1).is_some_and(|t| t.kind == Kind::Ident);
-    if named && (punct(tokens, at + 2, ":") || punct(tokens, at + 2, "=")) && punct(tokens, at + 3, "{") {
+    if named
+        && (punct(tokens, at + 2, ":") || punct(tokens, at + 2, "="))
+        && punct(tokens, at + 3, "{")
+    {
         let past = group_end(tokens, at + 3)?;
+        if punct(tokens, past, "=") && punct(tokens, past + 1, "{") {
+            let end = group_end(tokens, past + 1)?;
+            if punct(tokens, end, ";") {
+                return Ok((first, end + 1));
+            }
+        }
         let ends = if punct(tokens, at + 2, ":") { "," } else { ";" };
         if punct(tokens, past, ends) || (ends == "," && punct(tokens, past, ";")) {
             return Ok((first, past + 1));
@@ -238,7 +395,9 @@ fn ghost(tokens: &[Token], at: usize) -> Result<(usize, usize), String> {
         if ends == "," && first == at {
             return Ok((at, past));
         }
-        return Err(format!("ghost item at byte {byte} does not end with `{ends}`"));
+        return Err(format!(
+            "ghost item at byte {byte} does not end with `{ends}`"
+        ));
     }
     Err(format!("unsupported use of `ghost` at byte {byte}"))
 }
@@ -260,7 +419,8 @@ fn model_impl(tokens: &[Token], at: usize) -> Result<Option<(usize, usize)>, Str
             }
         }
     }
-    if !is(tokens, trait_at, Kind::Ident, "Model") || !is(tokens, trait_at + 1, Kind::Ident, "for") {
+    if !is(tokens, trait_at, Kind::Ident, "Model") || !is(tokens, trait_at + 1, Kind::Ident, "for")
+    {
         return Ok(None);
     }
     let open = (trait_at + 2..tokens.len())
@@ -272,8 +432,12 @@ fn model_impl(tokens: &[Token], at: usize) -> Result<Option<(usize, usize)>, Str
 /// `use ..::marker::Model;`, an import that only `impl Model` needs.
 fn model_use(tokens: &[Token], at: usize) -> Option<(usize, usize)> {
     let end = (at + 1..tokens.len()).find(|&i| punct(tokens, i, ";"))?;
-    let path: Vec<&str> = tokens[at + 1..end].iter().map(|t| t.text.as_str()).collect();
-    path.ends_with(&["marker", ":", ":", "Model"]).then_some((at, end + 1))
+    let path: Vec<&str> = tokens[at + 1..end]
+        .iter()
+        .map(|t| t.text.as_str())
+        .collect();
+    path.ends_with(&["marker", ":", ":", "Model"])
+        .then_some((at, end + 1))
 }
 
 /// `Drop` in the list of `#[derive(..)]` at `at`.
@@ -285,7 +449,11 @@ fn derive_drop(tokens: &[Token], at: usize) -> Result<Option<(usize, usize)>, St
     };
     if items.len() == 1 {
         let hash = at - 2;
-        let open = if punct(tokens, hash, "#") { hash } else { return Err(format!("odd derive at byte {}", tokens[at].start)) };
+        let open = if punct(tokens, hash, "#") {
+            hash
+        } else {
+            return Err(format!("odd derive at byte {}", tokens[at].start));
+        };
         return Ok(Some((open, close + 2)));
     }
     if punct(tokens, drop + 1, ",") {
@@ -308,7 +476,10 @@ fn erase(source: &str, tokens: &[Token], spans: &[(usize, usize)]) -> String {
         if source[line_start..start].trim().is_empty() && source[end..line_end].trim().is_empty() {
             start = line_start;
             end = (line_end + 1).min(source.len());
-        } else if source[end..].trim_start_matches([' ', '\t']).starts_with(';') {
+        } else if source[end..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with(';')
+        {
             // A clause that ends a declaration: its `;` joins the signature again.
             start = kept.max(source[..start].trim_end().len());
         }
@@ -332,23 +503,55 @@ fn without_annotations(tokens: &[Token], spans: &[(usize, usize)]) -> Vec<(Kind,
     let mut left = Vec::new();
     let mut at = 0;
     for &(first, past) in spans {
-        left.extend(tokens[at..first].iter().map(|t| (t.kind.clone(), t.text.clone())));
+        left.extend(
+            tokens[at..first]
+                .iter()
+                .map(|t| (t.kind.clone(), t.text.clone())),
+        );
         at = past;
     }
-    left.extend(tokens[at..].iter().map(|t| (t.kind.clone(), t.text.clone())));
+    left.extend(
+        tokens[at..]
+            .iter()
+            .map(|t| (t.kind.clone(), t.text.clone())),
+    );
     left
 }
 
 /// What `erase --root` puts first in a crate's root.
 const ROOT_HEADER: &str = "#![no_std]\n";
 
+const HELP: &str = "rt2rs
+  translate IN.rt OUT.rs           translate to Rust 2024, using rt2rs-compat when needed
+  verify-translation IN.rt OUT.rs  compare with a fresh translation
+  erase [--root] IN.rt OUT.rs      remove the original annotation subset
+  check [--root] IN.rt OUT.rs      check the original erasure token stream
+
+Options for translate and verify-translation
+  --config FILE.toml       load project rules on top of the standard mappings
+  --relax-inlining         relax forced inlining at configured targets
+  --module PATH            qualified module for scoped rules (e.g. demo::codec)
+
+Use workspace.py for multi-file Cargo builds. No command checks Rattle proofs.";
+
 fn run(args: &[String]) -> Result<(), String> {
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        println!("{HELP}");
+        return Ok(());
+    }
+    if let [command, rest @ ..] = args
+        && matches!(command.as_str(), "translate" | "verify-translation")
+    {
+        return portable::run(rest, command == "verify-translation");
+    }
     let (root, rest) = match args {
-        [command, flag, rest @ ..] if flag == "--root" => (true, [&[command.clone()][..], rest].concat()),
+        [command, flag, rest @ ..] if flag == "--root" => {
+            (true, [&[command.clone()][..], rest].concat())
+        }
         _ => (false, args.to_vec()),
     };
     let [command, input, output] = &rest[..] else {
-        return Err("usage: rt2rs erase|check [--root] IN.rt OUT.rs".to_string());
+        return Err(HELP.to_string());
     };
     let source = std::fs::read_to_string(input).map_err(|e| format!("{input}: {e}"))?;
     let tokens = lex(&source).map_err(|e| format!("{input}: {e}"))?;
@@ -368,16 +571,27 @@ fn run(args: &[String]) -> Result<(), String> {
                 let header = lex(ROOT_HEADER)?.into_iter().map(|t| (t.kind, t.text));
                 expected = header.chain(expected).collect();
             }
-            let generated = std::fs::read_to_string(output).map_err(|e| format!("{output}: {e}"))?;
-            let actual: Vec<(Kind, String)> =
-                lex(&generated).map_err(|e| format!("{output}: {e}"))?.into_iter().map(|t| (t.kind, t.text)).collect();
+            let generated =
+                std::fs::read_to_string(output).map_err(|e| format!("{output}: {e}"))?;
+            let actual: Vec<(Kind, String)> = lex(&generated)
+                .map_err(|e| format!("{output}: {e}"))?
+                .into_iter()
+                .map(|t| (t.kind, t.text))
+                .collect();
             if let Some(other) = actual.iter().find(|(kind, _)| *kind == Kind::Other) {
                 return Err(format!("{output}: `{}` is not Rust", other.1));
             }
             match expected.iter().zip(&actual).position(|(a, b)| a != b) {
                 None if expected.len() == actual.len() => Ok(()),
-                None => Err(format!("{output}: {} tokens, expected {}", actual.len(), expected.len())),
-                Some(n) => Err(format!("{output}: token {n} is `{}`, expected `{}`", actual[n].1, expected[n].1)),
+                None => Err(format!(
+                    "{output}: {} tokens, expected {}",
+                    actual.len(),
+                    expected.len()
+                )),
+                Some(n) => Err(format!(
+                    "{output}: token {n} is `{}`, expected `{}`",
+                    actual[n].1, expected[n].1
+                )),
             }
         }
         other => Err(format!("unknown command `{other}`")),
@@ -418,20 +632,32 @@ mod tests {
 
     #[test]
     fn keeps_tokens_apart() {
-        assert_eq!(erased("fn f() -> u8 ensures { result ≡ 1 }{ 1 }"), "fn f() -> u8 { 1 }");
-        assert_eq!(erased("fn f() -> u8 requires { true }where u8: Copy {}"), "fn f() -> u8 where u8: Copy {}");
+        assert_eq!(
+            erased("fn f() -> u8 ensures { result ≡ 1 }{ 1 }"),
+            "fn f() -> u8 { 1 }"
+        );
+        assert_eq!(
+            erased("fn f() -> u8 requires { true }where u8: Copy {}"),
+            "fn f() -> u8 where u8: Copy {}"
+        );
     }
 
     #[test]
     fn erases_ghost_parameters() {
         let source = "pub fn below(value: u8) -> u8\n    ghost limit: { ℕ }\n    requires { value < limit }\n{\n    value\n}\n";
-        assert_eq!(erased(source), "pub fn below(value: u8) -> u8\n{\n    value\n}\n");
+        assert_eq!(
+            erased(source),
+            "pub fn below(value: u8) -> u8\n{\n    value\n}\n"
+        );
     }
 
     #[test]
     fn erases_trait_ghost_members() {
         let source = "pub trait Hal {\n    ghost mem: { Self → ℕ → ℕ };\n\n    fn time(&mut self) -> u64\n        ensures { mem self.new ≡ mem self.old };\n}\n";
-        assert_eq!(erased(source), "pub trait Hal {\n\n    fn time(&mut self) -> u64;\n}\n");
+        assert_eq!(
+            erased(source),
+            "pub trait Hal {\n\n    fn time(&mut self) -> u64;\n}\n"
+        );
     }
 
     #[test]
@@ -443,8 +669,14 @@ mod tests {
     #[test]
     fn erases_derived_drop() {
         assert_eq!(erased("#[derive(Drop)]\nstruct A;\n"), "struct A;\n");
-        assert_eq!(erased("#[derive(Clone, Drop)]\nstruct B;\n"), "#[derive(Clone)]\nstruct B;\n");
-        assert_eq!(erased("#[derive(Drop, Clone)]\nstruct C;\n"), "#[derive(Clone)]\nstruct C;\n");
+        assert_eq!(
+            erased("#[derive(Clone, Drop)]\nstruct B;\n"),
+            "#[derive(Clone)]\nstruct B;\n"
+        );
+        assert_eq!(
+            erased("#[derive(Drop, Clone)]\nstruct C;\n"),
+            "#[derive(Clone)]\nstruct C;\n"
+        );
     }
 
     #[test]
@@ -455,7 +687,20 @@ mod tests {
 
     #[test]
     fn tells_lifetimes_from_characters() {
-        let kinds: Vec<Kind> = lex("'a' 'b b'c' '\\n'").unwrap().into_iter().map(|t| t.kind).collect();
-        assert_eq!(kinds, [Kind::Literal, Kind::Punct, Kind::Ident, Kind::Literal, Kind::Literal]);
+        let kinds: Vec<Kind> = lex("'a' 'b b'c' '\\n'")
+            .unwrap()
+            .into_iter()
+            .map(|t| t.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::Literal,
+                Kind::Punct,
+                Kind::Ident,
+                Kind::Literal,
+                Kind::Literal
+            ]
+        );
     }
 }

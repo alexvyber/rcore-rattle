@@ -1,7 +1,18 @@
+[workspace]
+members = ["compat"]
+resolver = "3"
+
 [package]
 name = "rt2rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[profile.release]
+# Keep line tables and avoid a separate platform-specific strip pass.
+debug = "line-tables-only"
+strip = "none"

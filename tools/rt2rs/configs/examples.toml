@@ -1,0 +1,34 @@
+# Match Rattle's scalar rounding for these unary f32 methods.
+widen_f32 = [
+  "exp", "exp2", "exp_m1", "ln", "log2", "log10", "ln_1p", "sinh", "cosh", "tanh",
+  "asinh", "acosh", "atanh", "asin", "acos", "atan", "cbrt", "sin", "cos", "tan",
+]
+
+[workspace]
+layout = "shared"
+scan = ["examples"]
+rules = { rattle_library = "lib", rattle_binary = "bin", program_test = "bin" }
+ignore = ["library/std"]
+dependency_prefixes = ["examples/", "third_party/"]
+verify_translation = true
+
+[workspace.groups.starters]
+scan = ["tests/first_programs"]
+
+[workspace.choices]
+width = ["avx2", "avx512"]
+codec = ["faster", "assembly", "lean_zip"]
+
+[workspace.aliases]
+"examples/ray_tracer:width" = "examples/ray_tracer/{width}/width"
+"examples/ray_tracer:machine" = "examples/ray_tracer/{width}/machine"
+"examples/zlib:codec" = "examples/zlib/variants/{codec}:codec"
+
+[workspace.release]
+panic = "abort"
+debug = "line-tables-only"
+strip = "none"
+"package.third_party_lean_zip_lean_deflate.opt-level" = 2
+
+[workspace.dev]
+panic = "abort"

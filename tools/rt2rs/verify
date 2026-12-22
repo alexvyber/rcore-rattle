@@ -1,0 +1,23 @@
+#!/bin/sh
+# Build a fresh workspace without writing to the Rattle checkout.
+set -eu
+if [ "$#" -gt 1 ]; then
+    echo 'Usage: ./verify [RATTLE_ROOT]' >&2
+    exit 2
+fi
+src=$(cd "${1:-$HOME/rattle/rattle}" && pwd -P)
+scratch=$(cd "${RT2RS_TMPDIR:-${TMPDIR:-/tmp}}" && pwd -P)
+cd "$(dirname "$0")"
+run=$(mktemp -d "$scratch/rt2rs-run.XXXXXXXX")
+echo "Results in $run/examples"
+export TMPDIR="$run/" ZIG_GLOBAL_CACHE_DIR="$run/zig-global" ZIG_LOCAL_CACHE_DIR="$run/zig-local"
+export CARGO_TARGET_DIR="$PWD/target"
+cargo test --locked --workspace --offline
+cargo build --locked --release --offline
+python3 -B tools/test-profile.py "$run"
+python3 -B workspace.py "$src" "$run/examples" --config configs/examples.toml --group starters
+python3 -B tools/check_build.py "$run/examples" --release
+if [ -n "${RT2RS_CROSS_TARGET:-}" ]; then
+    python3 -B tools/check_build.py "$run/examples" --target "$RT2RS_CROSS_TARGET"
+fi
+python3 -B tools/smoke.py "$run/examples/target/release"

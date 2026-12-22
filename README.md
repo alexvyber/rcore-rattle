@@ -1,3 +1,13 @@
+# rt2rs · Rattle to Rust
+
+This fork extends the [original rt2rs eraser](https://github.com/mingyang91/rcore-rattle/tree/fca6f0ae1e8da1be8d9a1dda4a8ce482e8ea8ee7/tools/rt2rs) with a configurable translator, a Rust compatibility crate and a Cargo workspace generator. The implementation is in [tools/rt2rs](tools/rt2rs). The kernel below continues to use the original `erase` and `check` commands.
+
+The translated Rattle compiler rebuilt the optimized native compiler **byte for byte** on x86-64 Linux. All 837 outputs matched across the last two native bootstrap stages and the direct build with the full Rust CLI. These runs used `--unproved`.
+
+[Build and use rt2rs](tools/rt2rs/README.md) · [Write a profile](tools/rt2rs/configs/README.md) · [Results and limitations](tools/rt2rs/RESULTS.md)
+
+---
+
 # rcore-rattle
 
 Personal experiment: formal verification of rCore ch4, and then ch5, with Rattle (`anthropics/rattle@3237c1496`,

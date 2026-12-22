@@ -1,0 +1,15 @@
+# Portable implementations of standard-library APIs. Project mappings override these.
+[imports]
+"std::env::args" = { path = "rt2rs_compat::args", when = ".next_bytes" }
+"std::os::linux" = "rt2rs_compat::linux"
+"std::alloc::out_of_memory" = "rt2rs_compat::out_of_memory"
+"core::slice::chunk_at_mut" = "rt2rs_compat::chunk_at_mut"
+"std::vec::Zeroable" = "rt2rs_compat::Zeroable"
+"std::thread" = "rt2rs_compat::thread"
+"std::io" = "rt2rs_compat::io"
+"core::simd" = "rt2rs_compat::simd"
+
+[extensions]
+zeroed = "rt2rs_compat::VecExt"
+destroy_empty = "rt2rs_compat::VecExt"
+extend_zeroed = "rt2rs_compat::VecExt"

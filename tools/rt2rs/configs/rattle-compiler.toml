@@ -1,0 +1,80 @@
+# The compiler uses additional language and standard-library constructs.
+strip_attributes = ["keyed_by"]
+
+[imports]
+"std::lang::rust::native" = "std::cmp"
+"std::simd" = "rt2rs_compat::simd"
+"std::fs::logged::Logged" = "rt2rs_compat::Logged"
+"std::env::try_args" = "rt2rs_compat::try_args"
+"std::sync" = "rt2rs_compat::sync"
+"std::marker" = "rt2rs_compat::marker"
+"heap::release_kept" = "rt2rs_compat::release_kept"
+"std::alloc::release_kept" = "rt2rs_compat::release_kept"
+"Vec::one_zeroed" = "rt2rs_compat::one_zeroed"
+"Box::into_inner" = "rt2rs_compat::unbox"
+
+[rewrites]
+"std::hash::{FoldHasher" = "compiler_hash::{FoldHasher"
+"core::sync::SetOnce" = "std::sync::OnceLock as SetOnce"
+"thread.join()" = 'thread.join().expect("worker panicked")'
+
+[methods]
+try_elapsed = "elapsed"
+resize_with_copies = "resize"
+extend_from_copies = "extend_from_slice"
+
+[extensions]
+get_or_insert = "rt2rs_compat::OnceCellExt"
+defer_without_panics = "rt2rs_compat::sync::Defer"
+
+[traits]
+Forms = "Sized"
+
+[bounds]
+Drop = "rt2rs_compat::marker::Droppable"
+
+[derives]
+Pack = "crate::derive::Pack"
+
+[extern]
+antt_facade = "antt_facade"
+
+[levels]
+variables = ["l", "m"]
+single = ["Fn","FnMut","FnOnce","Drop","Visitor","Iterator","Nested","Machine"]
+leading = ["Claim","Machine","Nested","Proved","Visitor"]
+
+[optimization]
+relax_inline_always = ["mir::derive::pack_enum"]
+methods = ["write", "read", "check"]
+
+[workspace]
+layout = "crate"
+roots = ["compiler/cli/bootstrap"]
+rules = { rattle_library = "lib", rattle_binary = "bin", printed_crate = "lib" }
+dependency_prefixes = ["compiler/"]
+generated_root = "build"
+
+[workspace.groups.full]
+roots = ["compiler/cli/rattle"]
+lock = "../antt/Cargo.lock"
+release = { "package.antt-appendvec.debug-assertions" = true }
+
+# Files prefixed with @ are relative to the profile directory.
+[[workspace.extra]]
+name = "compiler_hash"
+users = ["link"]
+files = { "lib.rs" = "@support/fold.rs", "fold.rs" = "library/core/src/hash/fold.rt" }
+
+[[workspace.extra]]
+name = "antt-facade"
+group = "full"
+users = ["antt"]
+source = "compiler/antt-facade/src"
+[workspace.extra.dependencies]
+antt-elab = "../antt/crates/antt-elab"
+antt-meter = "../antt/crates/antt-meter"
+antt-native = "../antt/crates/antt-native"
+antt-process-sys = "../antt/crates/antt-process-sys"
+antt-terms = "../antt/crates/antt-terms"
+antt-text = "../antt/crates/antt-text"
